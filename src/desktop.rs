@@ -1,5 +1,63 @@
 use super::*;
 
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct DisplayPrefs {
+    pub solid: bool,
+    pub contrast: Option<(u32, u32)>,
+}
+impl DisplayPrefs {
+    pub unsafe fn read() -> Self {
+        use windows_sys::Win32::{
+            System::Registry::*,
+            UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        };
+        let mut hc: HIGHCONTRASTW = std::mem::zeroed();
+        hc.cbSize = std::mem::size_of_val(&hc) as u32;
+        if SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            (&mut hc as *mut HIGHCONTRASTW).cast(),
+            0,
+        ) != 0
+            && hc.dwFlags & HCF_HIGHCONTRASTON != 0
+        {
+            let rgb = |idx| GetSysColor(idx).swap_bytes() >> 8;
+            return Self {
+                solid: true,
+                contrast: Some((rgb(COLOR_WINDOW), rgb(COLOR_WINDOWTEXT))),
+            };
+        }
+        let mut val = 1u32;
+        let mut size = 4u32;
+        let solid = RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
+            wide("EnableTransparency").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut val as *mut u32).cast(),
+            &mut size,
+        ) == 0
+            && val == 0;
+        Self {
+            solid,
+            contrast: None,
+        }
+    }
+}
+pub unsafe fn motion_enabled(l: &Layout) -> bool {
+    if !l.animate || l.quiet {
+        return false;
+    }
+    let mut enabled = 1i32;
+    SystemParametersInfoW(
+        SPI_GETCLIENTAREAANIMATION,
+        0,
+        (&mut enabled as *mut i32).cast(),
+        0,
+    );
+    enabled != 0
+}
 pub unsafe fn work(r: &RECT) -> RECT {
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = std::mem::size_of_val(&mi) as _;
@@ -24,17 +82,13 @@ fn constrain(p: [i32; 4]) -> [i32; 4] {
         h,
     ]
 }
-unsafe fn shape(h: HWND, l: &Layout, f: &Frame) {
+unsafe fn shape(h: HWND, l: &Layout, f: &Frame, solid: bool) {
     let g = grid(h, l);
     if g.w < 1 || g.h < 1 {
         return;
     }
     let theme = f.theme.unwrap_or(l.theme);
-    let r = g.px(match theme {
-        2 => l.radius + 12,
-        0 => l.radius / 2,
-        _ => l.radius,
-    }) * 2;
+    let r = g.px(crate::render::frame_radius(l, theme)) * 2;
     let region = CreateRoundRectRgn(0, 0, g.w + 1, g.h + 1, r.max(1), r.max(1));
     if SetWindowRgn(h, region, 1) == 0 {
         DeleteObject(region);
@@ -45,13 +99,18 @@ unsafe fn shape(h: HWND, l: &Layout, f: &Frame) {
         2 => l.alpha.saturating_sub(16),
         _ => l.alpha,
     };
-    SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
+    SetLayeredWindowAttributes(h, 0, if solid { 255 } else { alpha }, LWA_ALPHA);
 }
 impl App {
     pub unsafe fn rebuild(&mut self) {
         self.drag = None;
         self.clear_guides();
-        self.g.load_wall(&self.s.layout, self.smoke);
+        self.g.prefs = DisplayPrefs::read();
+        if !self.g.prefs.solid {
+            self.g.load_wall(&self.s.layout, self.smoke);
+        } else {
+            self.g.wall = None;
+        }
         for v in self.views.drain(..) {
             DestroyWindow(v.hw);
         }
@@ -178,7 +237,7 @@ impl App {
                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            shape(hwnd, l, f);
+            shape(hwnd, l, f, self.g.prefs.solid);
             self.views.push(View {
                 hw: hwnd,
                 index,
@@ -186,7 +245,7 @@ impl App {
                 ..Default::default()
             });
             if !self.hidden {
-                if l.animate && (!self.smoke || self.exercise) && !l.quiet {
+                if (!self.smoke || self.exercise) && motion_enabled(l) {
                     let r = rect_of(hwnd);
                     let mut alpha = 255;
                     GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, null_mut());
@@ -278,7 +337,7 @@ impl App {
             hnew,
             SWP_NOACTIVATE,
         );
-        shape(h, l, f);
+        shape(h, l, f, self.g.prefs.solid);
         redraw(h);
     }
     pub(super) unsafe fn render(&mut self, k: usize) {
@@ -312,7 +371,7 @@ impl App {
                 v.canvas = self.g.surface(h, gr.w as _, gr.h as _).ok()
             }
             if let Some(canvas) = &mut v.canvas {
-                if f.theme.unwrap_or(l.theme) == 2 {
+                if !self.g.prefs.solid && f.theme.unwrap_or(l.theme) == 2 {
                     canvas.glass(&self.g, h, l.blur);
                 }
                 match canvas.paint(
@@ -323,6 +382,7 @@ impl App {
                     &items,
                     v.start,
                     v.hover,
+                    v.control,
                     &body,
                     self.accent,
                 ) {
@@ -474,7 +534,7 @@ impl App {
             WM_PAINT => self.render(k),
             WM_ERASEBKGND => return Some(1),
             WM_SIZE | DECORATE if v.transition.is_none() => {
-                shape(h, l, f);
+                shape(h, l, f, self.g.prefs.solid);
                 redraw(h);
             }
             WM_GETMINMAXINFO => {
@@ -605,13 +665,15 @@ impl App {
                 KillTimer(h, 1);
                 if auto && v.folded && !f.collapsed {
                     self.fold(k, false)
-                } else if v.hover != hit {
+                } else if v.hover != hit || v.control != g.control(p.x, p.y, v.folded) {
+                    self.views[k].control = g.control(p.x, p.y, v.folded);
                     self.views[k].hover = hit;
                     redraw(h)
                 }
             }
             WM_MOUSELEAVE => {
                 self.views[k].hover = None;
+                self.views[k].control = None;
                 redraw(h);
                 if auto {
                     SetTimer(h, 1, 750, None);

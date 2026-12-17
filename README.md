@@ -8,7 +8,7 @@ RustFrames is an independent Rust port and further development of [DesktopFrames
 
 ## 开始使用
 
-Windows 10 / 11 x64，0.3.0-rc.1。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
+Windows 10 / 11 x64，0.3.0-rc.2。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
 
 首次打开会扫描个人桌面和公共桌面。**默认只在分区内建立引用，保留 Windows 桌面图标和原文件**。要只看分区，可在「设置与恢复 → 运行时隐藏 Windows 桌面图标」启用。此时有一个等待主进程退出的图标恢复进程。应用仅恢复自己隐藏的图标。若 Explorer 在恢复时不可用，可用 Windows 桌面右键「查看 → 显示桌面图标」恢复。
 
@@ -33,7 +33,7 @@ Windows 10 / 11 x64，0.3.0-rc.1。从 [GitHub Actions](https://github.com/MOSSD
 
 ### 外观与布局
 
-右键分区进入「外观与主题」。滑入、渐显、缩放、回弹可独立切换。液态玻璃对当前本地静态壁纸的相应区域进行非线性采样，并叠加边缘高光。不会采集其他应用的画面。动态壁纸、不同显示器使用不同壁纸、非填充缩放时可能存在偏差。低功耗模式关闭折射、动画和部分动态采样。
+分区标题栏支持数量标记、按钮悬停反馈和长标题省略。关闭 Windows 动画效果后，分区过渡和图标缩放也会停用。右键分区进入「外观与主题」。滑入、渐显、缩放、回弹可独立切换。液态玻璃仅在标题工具栏使用本地静态壁纸折射和边缘高光，文件内容区使用平稳底色。关闭 Windows 透明效果后分区变为不透明，高对比度模式跟随系统窗口背景和文字色。不会采集其他应用的画面。动态壁纸、不同显示器使用不同壁纸、非填充缩放时可能存在偏差。低功耗模式关闭折射、动画和部分动态采样。
 
 导出主题只保存样式参数。导入 .theme.json 不会加载项目路径或便签。窗口可跨显示器移动，显示器工作区和 DPI 改变时按屏幕组合记录及恢复分区位置。
 

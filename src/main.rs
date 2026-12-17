@@ -195,6 +195,7 @@ struct View {
     canvas: Option<Canvas>,
     start: usize,
     hover: Option<usize>,
+    control: Option<i32>,
     folded: bool,
     indices: Vec<usize>,
 }
@@ -351,6 +352,7 @@ impl App {
                 .map(|(i, _)| i)
                 .collect();
             v.hover = None;
+            v.control = None;
             v.start = 0;
             redraw(v.hw);
         }
@@ -543,7 +545,10 @@ impl App {
             TRAY if l as u32 == WM_LBUTTONDBLCLK => self.toggle(),
             WM_HOTKEY if w == 1 => self.toggle(),
             WM_HOTKEY if w == 2 => self.search(),
-            WM_SETTINGCHANGE if w == SPI_SETDESKWALLPAPER as usize => {
+            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE
+                if w == SPI_SETDESKWALLPAPER as usize
+                    || self.g.prefs != desktop::DisplayPrefs::read() =>
+            {
                 self.g.wall = None;
                 post(self.hub, REBUILD, 0, 0)
             }
@@ -758,6 +763,25 @@ unsafe fn start() -> Result<i32, String> {
         }
         for group in groups {
             a.s.layout.ensure(group);
+            if !stress && !benchmark && !exercise && group == "文件夹" {
+                // Fixed system folders keep the preview independent of desktop data.
+                if let Some(root) = known(0x24) {
+                    for (title, name) in [
+                        ("项目资料", "System32"),
+                        ("设计稿", "Web"),
+                        ("会议记录", "System"),
+                        ("季度工作归档与交付", "Media"),
+                    ] {
+                        a.items.push(Item {
+                            title: title.into(),
+                            group: group.into(),
+                            path: root.join(name),
+                            ..Default::default()
+                        });
+                    }
+                    continue;
+                }
+            }
             for i in 0..if stress || benchmark { 20 } else { 1 } {
                 a.items.push(Item {
                     title: format!("示例 {i}"),

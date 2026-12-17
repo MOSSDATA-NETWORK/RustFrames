@@ -19,6 +19,7 @@ use windows::{
 use windows_sys::Win32::UI::{Shell::*, WindowsAndMessaging::DestroyIcon};
 
 pub struct Graphics {
+    pub prefs: crate::desktop::DisplayPrefs,
     pub wall: Option<Vec<u8>>,
     d2: ID2D1Factory,
     dw: IDWriteFactory,
@@ -27,6 +28,7 @@ pub struct Graphics {
 impl Graphics {
     pub unsafe fn new() -> Result<Self> {
         Ok(Self {
+            prefs: Default::default(),
             wall: None,
             d2: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
             dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
@@ -71,7 +73,7 @@ pub struct Canvas {
     t: ID2D1HwndRenderTarget,
     b: ID2D1SolidColorBrush,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
-    fonts: HashMap<(i32, bool), IDWriteTextFormat>,
+    fonts: HashMap<(i32, bool, bool), IDWriteTextFormat>,
 }
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -99,7 +101,39 @@ pub struct Grid {
     pub rows: usize,
     pub scale: f32,
 }
+fn luminance(rgb: u32) -> f32 {
+    let linear = |v: u32| {
+        let c = (v & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+}
+fn ink_for(rgb: u32) -> u32 {
+    if luminance(rgb) > 0.1791288 {
+        0
+    } else {
+        0xffffff
+    }
+}
+pub fn frame_radius(l: &Layout, t: usize) -> i32 {
+    match t {
+        2 => l.radius + 6,
+        0 => l.radius * 3 / 4,
+        _ => l.radius,
+    }
+}
 impl Grid {
+    pub fn control(&self, x: i32, y: i32, folded: bool) -> Option<i32> {
+        if x < 0 || x >= self.w || y < 0 || y >= self.head || (folded && self.w <= self.px(60)) {
+            return None;
+        }
+        let slot = 1 + (self.w - 1 - x) / self.head;
+        (slot <= if folded { 2 } else { 3 }).then_some(slot)
+    }
     pub fn new(w: i32, h: i32, scale: f32, l: &Layout) -> Self {
         let px = |n: i32| (n as f32 * scale).round() as i32;
         let head = px(40);
@@ -167,7 +201,9 @@ impl Canvas {
         center: bool,
         c: u32,
     ) -> Result<()> {
-        if let std::collections::hash_map::Entry::Vacant(e) = self.fonts.entry((size, center)) {
+        if let std::collections::hash_map::Entry::Vacant(e) =
+            self.fonts.entry((size, center, text.contains('\n')))
+        {
             let f = g.dw.CreateTextFormat(
                 w!("Microsoft YaHei UI"),
                 None,
@@ -190,12 +226,22 @@ impl Canvas {
             if center {
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?
             }
+            if !text.contains('\n') {
+                let mark = g.dw.CreateEllipsisTrimmingSign(&f)?;
+                f.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        ..Default::default()
+                    },
+                    &mark,
+                )?;
+            }
             e.insert(f);
         }
         self.b.SetColor(&color(c, 1.));
         self.t.DrawText(
             &text.encode_utf16().collect::<Vec<_>>(),
-            &self.fonts[&(size, center)],
+            &self.fonts[&(size, center, text.contains('\n'))],
             &r,
             &self.b,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -285,6 +331,7 @@ impl Canvas {
         items: &[&Item],
         start: usize,
         hover: Option<usize>,
+        control: Option<i32>,
         body: &str,
         accent: u32,
     ) -> Result<()> {
@@ -295,22 +342,25 @@ impl Canvas {
         let px = |n| grid.px(n);
         let t = f.theme.unwrap_or(l.theme);
         let (bg, mut fg, mut hi) = match t {
-            0 => (0xeef4fd, 0x16253e, 0x135dcc),
-            2 => (0x284568, 0xffffff, 0x95ecff),
-            3 => (0x192338, 0xffffff, 0x75e6c6),
+            0 => (0xf5f5f7, 0x1d1d1f, 0x0066cc),
+            2 => (0x142337, 0xffffff, 0xb8e2ff),
+            3 => (0x1c1c1e, 0xffffff, 0x9fd3ff),
             4 => (0x101b2b, 0xf4ffff, 0x42d5fc),
-            _ => (0x1a3047, 0xf4f8ff, 0xbddcff),
+            _ => (0x202126, 0xfafafa, 0xc5ddff),
         };
-        let bg = f.tint.unwrap_or(if l.wallpaper && accent != 0 {
+        let mut bg = f.tint.unwrap_or(if l.wallpaper && accent != 0 {
             accent
         } else {
             bg
         });
         if f.tint.is_some() || l.wallpaper && accent != 0 {
-            let bright =
-                (((bg >> 16) & 255) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114) > 148000;
-            fg = if bright { 0x0e2137 } else { 0xf8fbff };
-            hi = if bright { 0x164666 } else { 0xcef5ff }
+            fg = ink_for(bg);
+            hi = fg;
+        }
+        if let Some((surface, ink)) = g.prefs.contrast {
+            bg = surface;
+            fg = ink;
+            hi = ink;
         }
         let current = self.t.GetPixelSize();
         if current.width != w as u32 || current.height != h as u32 {
@@ -332,75 +382,180 @@ impl Canvas {
                 );
                 return Ok(());
             }
-            if t == 2 {
+            let folded = h <= b + 1;
+            let radius = px(frame_radius(l, t)).min(w / 2).min(h / 2);
+            if t == 2 && !g.prefs.solid {
+                self.t
+                    .PushAxisAlignedClip(&rect(0, 0, w, b), D2D1_ANTIALIAS_MODE_ALIASED);
                 if let Some((_, image)) = &self.glass_bitmap {
                     self.t.DrawBitmap(
                         image,
                         Some(&rect(0, 0, w, h)),
-                        0.74,
+                        0.30,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                         None,
-                    )
+                    );
                 }
-                for y in 0..h.min(100) {
-                    self.pill(rect(0, y, w, 1), 0, 0xd1f4ff, 0.26 * (1. - y as f32 / 100.))
+                self.t.PopAxisAlignedClip();
+                // Concentrate specular light at the rim, away from captions.
+                let depth = px(18).min(h);
+                for y in 0..depth {
+                    let falloff = 1.0 - y as f32 / depth as f32;
+                    self.pill(rect(0, y, w, 1), 0, 0xffffff, 0.14 * falloff * falloff);
                 }
-                for i in 1..4 {
-                    self.b.SetColor(&color(0xeeffff, 0.65 / i as f32));
-                    self.t.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: rect(i, i, w - i * 2, h - i * 2),
-                            radiusX: px(l.radius) as _,
-                            radiusY: px(l.radius) as _,
+            }
+            self.b.SetColor(&color(
+                if t == 0 { fg } else { 0xffffff },
+                match t {
+                    2 => 0.46,
+                    0 => 0.10,
+                    _ => 0.16,
+                },
+            ));
+            self.t.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect(1, 1, w - 2, h - 2),
+                    radiusX: (radius - 1).max(0) as _,
+                    radiusY: (radius - 1).max(0) as _,
+                },
+                &self.b,
+                1.,
+                None,
+            );
+            if !folded && t != 3 && t != 4 {
+                self.pill(rect(px(14), b - 1, w - px(28), 1), 0, fg, 0.11);
+            }
+            if w - 3 * b >= px(42) {
+                let badge_color = if f.group().contains("游戏") {
+                    0x7951d5
+                } else if f.group().contains("办公") {
+                    0xc04b2b
+                } else if f.group().contains("文件夹") || f.portal.is_some() {
+                    0x087ace
+                } else if f.note.is_some() {
+                    0xb87905
+                } else if f.widget.is_some() || f.meter {
+                    0x00826a
+                } else {
+                    0x4265cd
+                };
+                let monochrome = t == 1 || t == 4 || g.prefs.contrast.is_some();
+                self.pill(
+                    rect(px(12), (b - px(26)) / 2, px(26), px(26)),
+                    px(8),
+                    if monochrome { hi } else { badge_color },
+                    if monochrome { 0.14 } else { 1. },
+                );
+                self.badge(
+                    f.group(),
+                    px(17) as _,
+                    (b - px(16)) as f32 / 2.,
+                    px(16) as _,
+                    if monochrome { hi } else { 0xffffff },
+                );
+            }
+            let label = if f.ordinary() || f.portal.is_some() {
+                f.group()
+            } else {
+                &f.title
+            };
+            let available = w - 3 * b - px(50);
+            let mut title_width = available;
+            if (f.ordinary() || f.portal.is_some()) && !folded {
+                let count = items.len().to_string();
+                let width = px(16 + 7 * count.len() as i32);
+                if available >= width + px(58) {
+                    title_width -= width + px(6);
+                    let r = rect(w - 3 * b - width - px(4), (b - px(20)) / 2, width, px(20));
+                    self.pill(r, px(10), fg, 0.085);
+                    self.text(g, &count, r, px(12), true, fg)?;
+                }
+            }
+            if title_width > 0 {
+                self.text(g, label, rect(px(46), 0, title_width, b), px(15), false, fg)?;
+            }
+            for k in 1..=3 {
+                if k == 3 && folded {
+                    continue;
+                }
+                let x = w - b * k + b / 2;
+                if x < px(14) {
+                    continue;
+                }
+                let y = b / 2;
+                let hot = control == Some(k);
+                if hot {
+                    self.pill(
+                        rect(x - px(14), y - px(14), px(28), px(28)),
+                        px(14),
+                        fg,
+                        0.13,
+                    );
+                }
+                let ink = if hot { hi } else { fg };
+                self.b.SetColor(&color(ink, if hot { 1. } else { 0.83 }));
+                let line = |a: i32, c: i32, d: i32, e: i32| {
+                    self.t.DrawLine(
+                        D2D_POINT_2F {
+                            x: (x + px(a)) as _,
+                            y: (y + px(c)) as _,
+                        },
+                        D2D_POINT_2F {
+                            x: (x + px(d)) as _,
+                            y: (y + px(e)) as _,
                         },
                         &self.b,
-                        1.,
+                        grid.scale * 1.65,
                         None,
                     )
+                };
+                match k {
+                    1 => {
+                        for dx in [-5, 0, 5] {
+                            self.t.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: (x + px(dx)) as _,
+                                        y: y as _,
+                                    },
+                                    radiusX: 1.5 * grid.scale,
+                                    radiusY: 1.5 * grid.scale,
+                                },
+                                &self.b,
+                            );
+                        }
+                    }
+                    2 => {
+                        let dy = if folded { -2 } else { 2 };
+                        line(-5, dy, 0, -dy);
+                        line(0, -dy, 5, dy);
+                    }
+                    _ if f.note.is_some() || f.widget.is_some() || f.meter => {
+                        self.text(
+                            g,
+                            if f.note.is_some() { "✎" } else { "⚙" },
+                            rect(w - b * k, 0, b, b),
+                            px(16),
+                            true,
+                            ink,
+                        )?;
+                    }
+                    _ if f.portal.is_some() => {
+                        line(-5, 5, 5, -5);
+                        line(-4, -5, 5, -5);
+                        line(5, -5, 5, 4);
+                    }
+                    _ if f.tabs.is_empty() => {
+                        line(-6, 0, 6, 0);
+                        line(0, -6, 0, 6);
+                    }
+                    _ => {
+                        line(-6, -3, 6, -3);
+                        line(6, -3, 3, -6);
+                        line(6, 3, -6, 3);
+                        line(-6, 3, -3, 6);
+                    }
                 }
-            }
-            if t == 0 || t == 3 {
-                self.pill(rect(10, b - 2, w - 20, 1), 0, hi, 0.25)
-            }
-            self.badge(
-                f.group(),
-                px(13) as _,
-                (b - px(19)) as f32 / 2.,
-                px(19) as _,
-                hi,
-            );
-            let label = if f.ordinary() || f.portal.is_some() {
-                format!("{}   ·   {}", f.group(), items.len())
-            } else {
-                f.title.clone()
-            };
-            self.text(
-                g,
-                &label,
-                rect(px(42), 0, w - 3 * b - px(42), b),
-                px(15),
-                false,
-                fg,
-            )?;
-            for (k, s) in [
-                (1, "•••"),
-                (2, if h <= b + 1 { "＋" } else { "−" }),
-                (
-                    3,
-                    if f.note.is_some() {
-                        "✎"
-                    } else if f.portal.is_some() {
-                        "↗"
-                    } else if f.meter || f.widget.is_some() {
-                        "⚙"
-                    } else if f.tabs.is_empty() {
-                        "＋"
-                    } else {
-                        "⇄"
-                    },
-                ),
-            ] {
-                self.text(g, s, rect(w - b * k, 0, b, b), px(16), true, hi)?
             }
             if h <= b + 1 {
                 return Ok(());
@@ -464,10 +619,14 @@ impl Canvas {
                 let y = b + (n / grid.cols) as i32 * grid.row;
                 if hover == Some(n + start) || t == 3 || l.tile {
                     self.pill(
-                        rect(x + 4, y + 2, grid.cell - 8, grid.row - 4),
-                        px(9),
+                        rect(x + px(4), y + px(3), grid.cell - px(8), grid.row - px(6)),
+                        px(13),
                         hi,
-                        if hover == Some(n + start) { 0.22 } else { 0.07 },
+                        if hover == Some(n + start) {
+                            0.17
+                        } else {
+                            0.075
+                        },
                     )
                 }
                 if !self.icons.contains_key(&it.path) {
@@ -476,12 +635,17 @@ impl Canvas {
                     }
                 }
                 let d = px(l.icon
-                    + if hover == Some(n + start) && !l.quiet {
-                        3
+                    + if hover == Some(n + start) && crate::desktop::motion_enabled(l) {
+                        2
                     } else {
                         0
                     });
-                let r = rect(x + (grid.cell - d) / 2, y + px(l.gap / 2 + 2), d, d);
+                let r = rect(
+                    x + (grid.cell - d) / 2,
+                    y + px(l.gap / 2 + 3) - (d - px(l.icon)) / 2,
+                    d,
+                    d,
+                );
                 if let Some(img) = self.icons.get(&it.path) {
                     self.t.DrawBitmap(
                         img,
@@ -497,7 +661,12 @@ impl Canvas {
                     self.text(
                         g,
                         &it.title,
-                        rect(x + 2, r.bottom as i32 + 2, grid.cell - 4, px(l.font + 10)),
+                        rect(
+                            x + px(6),
+                            y + px(l.gap / 2 + 5 + l.icon),
+                            grid.cell - px(12),
+                            px(l.font + 8),
+                        ),
                         px(l.font),
                         true,
                         fg,
@@ -528,6 +697,26 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_colors_choose_readable_ink() {
+        for rgb in (0..=0xffffff).step_by(997) {
+            let bg = luminance(rgb);
+            let fg = luminance(ink_for(rgb));
+            assert!((bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 4.5);
+        }
+    }
+    #[test]
+    fn toolbar_targets() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let g = Grid::new(820, 440, scale, &Layout::default());
+            for i in 1..=3 {
+                assert_eq!(g.control(g.w - g.head * i, 1, false), Some(i));
+            }
+            assert_eq!(g.control(g.w - 3 * g.head, 1, true), None);
+            assert_eq!(g.control(g.w - 1, g.head, false), None);
+            assert_eq!(g.control(g.w, 1, false), None);
+        }
+    }
     #[test]
     fn grid_hits() {
         let g = Grid::new(405, 240, 1., &Layout::default());
