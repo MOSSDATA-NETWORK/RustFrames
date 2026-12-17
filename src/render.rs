@@ -39,6 +39,7 @@ impl Graphics {
     ) -> Result<Canvas> {
         let t = self.d2.CreateHwndRenderTarget(
             &D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 dpiX: 96.,
                 dpiY: 96.,
                 ..Default::default()

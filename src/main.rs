@@ -36,6 +36,7 @@ fn known(id: i32) -> Option<PathBuf> {
 }
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use windows_sys::Win32::UI::Accessibility::*;
 mod actions;
 mod desktop;
 #[cfg(feature = "pro")]
@@ -58,6 +59,34 @@ const SEARCH: u32 = WM_APP + 10;
 const DECORATE: u32 = WM_APP + 11;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const PANEL: u32 = WM_APP + 13;
+const DESKTOP_ACTIVE: u32 = WM_APP + 14;
+
+// Explorer can raise its desktop over bottom-layer windows on Win+D.
+// Watch the foreground transition without hooking into the Explorer process.
+unsafe extern "system" fn foreground_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    h: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if h.is_null() {
+        return;
+    }
+    let mut name = [0; 64];
+    GetClassNameW(h, name.as_mut_ptr(), 64);
+    if matches!(decode(&name).as_str(), "Progman" | "WorkerW") {
+        APP.with(|slot| {
+            if let Ok(s) = slot.try_borrow() {
+                if let Some(a) = s.as_ref() {
+                    post(a.hub, DESKTOP_ACTIVE, 0, 0)
+                }
+            }
+        });
+    }
+}
 const FCLASS: &str = "RustFrames.Frame";
 const ECLASS: &str = "RustFrames.Editor";
 const MCLASS: &str = "RustFrames.Controller";
@@ -255,7 +284,11 @@ impl App {
         self.watcher = Some(watch)
     }
     fn accept(&mut self, items: Vec<Item>) {
-        self.drag = None;
+        if self.drag.take().is_some() {
+            unsafe {
+                ReleaseCapture();
+            }
+        }
         let before = self.s.layout.frames.len();
         for i in &items {
             if !self.s.ignored.contains(&i.group) {
@@ -263,11 +296,10 @@ impl App {
             }
         }
         self.items = items;
+        self.filter();
         if self.s.layout.frames.len() != before {
             self.save();
             post(self.hub, REBUILD, 0, 0)
-        } else {
-            self.filter();
         }
     }
     fn filter(&mut self) {
@@ -307,7 +339,10 @@ impl App {
     }
     fn toggle(&mut self) {
         self.hidden = !self.hidden;
-        for v in &self.views {
+        for v in &mut self.views {
+            if self.hidden {
+                v.canvas = None;
+            }
             unsafe {
                 ShowWindow(
                     v.hw,
@@ -317,6 +352,9 @@ impl App {
                         SW_SHOWNOACTIVATE
                     },
                 );
+                if !self.hidden {
+                    redraw(v.hw);
+                }
             }
         }
     }
@@ -353,6 +391,25 @@ impl App {
             }
             REFRESH => self.request(),
             REBUILD => self.rebuild(),
+            DESKTOP_ACTIVE => {
+                if self.s.layout.pin_desktop && !self.hidden {
+                    let mut name = [0; 64];
+                    GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 64);
+                    if matches!(decode(&name).as_str(), "Progman" | "WorkerW") {
+                        for v in &self.views {
+                            SetWindowPos(
+                                v.hw,
+                                HWND_TOP,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                            );
+                        }
+                    }
+                }
+            }
             PANEL => self.panel_action(w),
             SHOW => self.toggle(),
             SEARCH => self.search(),
@@ -361,7 +418,9 @@ impl App {
                 self.cli(w, l);
             }
             EDIT_DONE => self.finish(w != 0),
-            MENU => self.menu(w, if l < 0 { None } else { Some(l as usize) }),
+            MENU if w < self.s.layout.frames.len() => {
+                self.menu(w, if l < 0 { None } else { Some(l as usize) })
+            }
             WM_TIMER if w == 25 => {
                 KillTimer(self.hub, 25);
                 self.request();
@@ -390,6 +449,11 @@ impl App {
                         self.failed = true
                     }
                     self.finish(false);
+                    self.toggle();
+                    if self.views.iter().any(|v| v.canvas.is_some()) {
+                        self.failed = true;
+                    }
+                    self.toggle();
                 }
                 #[cfg(feature = "pro")]
                 if self.s.layout.theme == 2 {
@@ -586,6 +650,19 @@ unsafe fn start() -> Result<i32, String> {
         }
     }
     APP.with(|s| s.replace(Some(a)));
+    let shell_hook = if smoke {
+        null_mut()
+    } else {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(foreground_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
     post(hub, REBUILD, 0, 0);
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -608,6 +685,9 @@ unsafe fn start() -> Result<i32, String> {
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+    if !shell_hook.is_null() {
+        UnhookWinEvent(shell_hook);
     }
     APP.with(|s| s.replace(None));
     CoUninitialize();

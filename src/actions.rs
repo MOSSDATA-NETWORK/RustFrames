@@ -65,6 +65,10 @@ fn startup(enable: Option<bool>) -> bool {
 }
 impl App {
     pub unsafe fn menu(&mut self, idx: usize, item: Option<usize>) {
+        if let Some(e) = &self.editor {
+            SetForegroundWindow(e.hw);
+            return;
+        }
         let main = CreatePopupMenu();
         let l = &self.s.layout;
         let f = l.frames.get(idx);

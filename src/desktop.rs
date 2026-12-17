@@ -357,8 +357,10 @@ impl App {
             return;
         };
         let v = &self.views[k];
-        let f = &self.s.layout.frames[v.index];
-        if !f.ordinary() || self.items[item].portal {
+        let Some(f) = self.s.layout.frames.get(v.index) else {
+            return;
+        };
+        if !f.ordinary() || self.items.get(item).is_none_or(|i| i.portal) {
             return;
         }
         let p = local(v.hw);
@@ -367,6 +369,9 @@ impl App {
             .hit(p.x, p.y, v.start)
             .and_then(|n| v.indices.get(n))
             .copied();
+        if other == Some(item) {
+            return;
+        }
         let group = f.group().to_string();
         self.checkpoint();
         let it = &self.items[item];
