@@ -1,144 +1,628 @@
-use std::cell::RefCell;
-use windows::{
-    core::{w, Error, Result},
-    Win32::{
-        Foundation::*,
-        Graphics::{Direct2D::Common::*, Direct2D::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::*,
-    },
+#![windows_subsystem = "windows"]
+mod classify;
+mod model;
+mod render;
+use classify::*;
+use model::*;
+use render::*;
+use std::{
+    cell::RefCell,
+    ffi::OsStr,
+    fs,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    sync::mpsc,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{Com::*, LibraryLoader::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-// This first rendering probe owns one HWND on one UI thread.
-thread_local! {
-    static SURFACE: RefCell<Option<ID2D1HwndRenderTarget>> = const { RefCell::new(None) };
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
 }
-
-fn columns(width: u32) -> u32 {
-    (width.saturating_sub(24) / 96).clamp(1, 12)
+fn decode(s: &[u16]) -> String {
+    String::from_utf16_lossy(s.split(|x| *x == 0).next().unwrap_or_default())
 }
-
-unsafe fn draw(hwnd: HWND) -> Result<()> {
-    let mut rect = RECT::default();
-    GetClientRect(hwnd, &mut rect)?;
-    let width = rect.right as u32;
-    let height = rect.bottom as u32;
-    if width == 0 || height == 0 {
-        return Ok(());
+fn known(id: i32) -> Option<PathBuf> {
+    unsafe {
+        let mut b = [0; 260];
+        (SHGetFolderPathW(null_mut(), id, null_mut(), 0, b.as_mut_ptr()) == 0)
+            .then(|| PathBuf::from(decode(&b)))
     }
-    let size = D2D_SIZE_U { width, height };
-    SURFACE.with(|slot| {
-        let mut cache = slot.borrow_mut();
-        if cache.is_none() {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            *cache = Some(factory.CreateHwndRenderTarget(
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                },
-                &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd,
-                    pixelSize: size,
-                    ..Default::default()
-                },
-            )?);
-        }
-        let target = cache.as_ref().unwrap();
-        let current = target.GetPixelSize();
-        if current.width != width || current.height != height {
-            target.Resize(&size)?;
-        }
-        let brush = target.CreateSolidColorBrush(
-            &D2D1_COLOR_F { r: 0.21, g: 0.39, b: 0.56, a: 1.0 }, None,
-        )?;
-        target.BeginDraw();
-        target.Clear(Some(&D2D1_COLOR_F { r: 0.06, g: 0.12, b: 0.20, a: 1.0 }));
-        let count = columns(width);
-        for i in 0..12 {
-            let x = 24.0 + (i % count) as f32 * 96.0;
-            let y = 24.0 + (i / count) as f32 * 96.0;
-            let tile = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: x, top: y, right: x + 72.0, bottom: y + 72.0 },
-                radiusX: 12.0,
-                radiusY: 12.0,
-            };
-            target.FillRoundedRectangle(&tile, &brush);
-        }
-        target.EndDraw(None, None)
-    })
 }
 
-unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
-            let result = draw(hwnd);
-            let _ = EndPaint(hwnd, &ps);
-            if let Err(err) = result {
-                SURFACE.with(|s| s.replace(None));
-                eprintln!("Direct2D: {err}");
-                if err.code() == D2DERR_RECREATE_TARGET {
-                    let _ = InvalidateRect(hwnd, None, false);
-                } else {
-                    PostQuitMessage(1);
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+mod actions;
+mod desktop;
+#[cfg(feature = "pro")]
+mod pro;
+const NAME: &str = if cfg!(feature = "pro") {
+    "RustFrames Pro"
+} else {
+    "RustFrames Lite"
+};
+const READY: u32 = WM_APP + 1;
+const DIRTY: u32 = WM_APP + 2;
+const TRAY: u32 = WM_APP + 3;
+const REFRESH: u32 = WM_APP + 4;
+const REBUILD: u32 = WM_APP + 5;
+const EDIT_DONE: u32 = WM_APP + 6;
+const MENU: u32 = WM_APP + 7;
+const CLI: u32 = WM_APP + 8;
+const SHOW: u32 = WM_APP + 9;
+const SEARCH: u32 = WM_APP + 10;
+const DECORATE: u32 = WM_APP + 11;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const PANEL: u32 = WM_APP + 13;
+const FCLASS: &str = "RustFrames.Frame";
+const ECLASS: &str = "RustFrames.Editor";
+const MCLASS: &str = "RustFrames.Controller";
+fn title() -> Vec<u16> {
+    wide(NAME)
+}
+fn message(s: &str) {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(s).as_ptr(),
+            title().as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+fn yes(s: &str) -> bool {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(s).as_ptr(),
+            title().as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+        ) == IDYES
+    }
+}
+fn open(p: impl AsRef<OsStr>) {
+    unsafe {
+        if ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(p).as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as usize
+            <= 32
+        {
+            message("无法打开目标，请检查文件路径或默认程序。")
+        }
+    }
+}
+fn instance() -> HINSTANCE {
+    unsafe { GetModuleHandleW(null()) }
+}
+fn post(h: HWND, m: u32, w: usize, l: isize) {
+    unsafe {
+        PostMessageW(h, m, w, l);
+    }
+}
+fn rect_of(h: HWND) -> RECT {
+    unsafe {
+        let mut r = std::mem::zeroed();
+        GetWindowRect(h, &mut r);
+        r
+    }
+}
+fn pointer() -> POINT {
+    unsafe {
+        let mut p = std::mem::zeroed();
+        GetCursorPos(&mut p);
+        p
+    }
+}
+fn local(h: HWND) -> POINT {
+    unsafe {
+        let mut p = pointer();
+        ScreenToClient(h, &mut p);
+        p
+    }
+}
+fn redraw(h: HWND) {
+    unsafe {
+        InvalidateRect(h, null(), 0);
+    }
+}
+fn grid(h: HWND, l: &Layout) -> Grid {
+    unsafe {
+        let mut r = std::mem::zeroed();
+        GetClientRect(h, &mut r);
+        Grid::new(
+            r.right,
+            r.bottom,
+            GetDpiForWindow(h).max(96) as f32 / 96.,
+            l,
+        )
+    }
+}
+#[derive(Default)]
+struct View {
+    hw: HWND,
+    index: usize,
+    canvas: Option<Canvas>,
+    start: usize,
+    hover: Option<usize>,
+    folded: bool,
+    indices: Vec<usize>,
+}
+struct Editor {
+    hw: HWND,
+    edit: HWND,
+    kind: u32,
+    index: usize,
+    path: PathBuf,
+}
+struct App {
+    page: usize,
+    pages: usize,
+    hub: HWND,
+    s: Settings,
+    g: Graphics,
+    views: Vec<View>,
+    items: Vec<Item>,
+    undo: Vec<Settings>,
+    watcher: Option<RecommendedWatcher>,
+    tx: mpsc::Sender<(usize, Settings)>,
+    rx: mpsc::Receiver<(usize, Vec<Item>)>,
+    generation: usize,
+    drag: Option<(usize, usize, POINT)>,
+    editor: Option<Editor>,
+    query: String,
+    hidden: bool,
+    accent: u32,
+    taskbar: u32,
+    smoke: bool,
+    painted: usize,
+    failed: bool,
+    shutdown: bool,
+    #[cfg(feature = "pro")]
+    pro: pro::Pro,
+}
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+impl App {
+    fn persistent_settings(&self) -> Settings {
+        #[cfg(feature = "pro")]
+        if let Some(previous) = &self.pro.previous {
+            let mut s = self.s.clone();
+            s.profiles.insert(self.pro.active.clone(), s.layout);
+            s.layout = previous.clone();
+            return s;
+        }
+        self.s.clone()
+    }
+    fn checkpoint(&mut self) {
+        if self.undo.len() >= 24 {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.s.clone());
+    }
+    fn save(&self) {
+        if !self.smoke {
+            let snapshot = self.persistent_settings();
+            if let Err(e) = model::save(&home(), &snapshot) {
+                message(&format!("无法保存配置：{e}"))
+            }
+        }
+    }
+    fn changed(&mut self) {
+        self.page = 0;
+        #[cfg(feature = "pro")]
+        if !self.pro.active.is_empty() {
+            self.s
+                .profiles
+                .insert(self.pro.active.clone(), self.s.layout.clone());
+        }
+        self.save();
+        self.watch();
+        self.request();
+        post(self.hub, REBUILD, 0, 0)
+    }
+    fn request(&mut self) {
+        self.generation += 1;
+        let _ = self.tx.send((self.generation, self.s.clone()));
+    }
+    fn watch(&mut self) {
+        self.watcher = None;
+        if self.smoke || !self.s.watch {
+            return;
+        }
+        let hub = self.hub as usize;
+        let Ok(mut watch) = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+            if !matches!(r,Ok(ref e) if e.kind.is_access()) {
+                post(hub as _, DIRTY, 0, 0)
+            }
+        }) else {
+            message("目录监听初始化失败，请手动刷新");
+            return;
+        };
+        for p in roots(&self.s)
+            .into_iter()
+            .chain(self.s.layout.frames.iter().filter_map(|f| f.portal.clone()))
+        {
+            let _ = watch.watch(&p, RecursiveMode::NonRecursive);
+        }
+        self.watcher = Some(watch)
+    }
+    fn accept(&mut self, items: Vec<Item>) {
+        self.drag = None;
+        let before = self.s.layout.frames.len();
+        for i in &items {
+            if !self.s.ignored.contains(&i.group) {
+                self.s.layout.ensure(&i.group)
+            }
+        }
+        self.items = items;
+        if self.s.layout.frames.len() != before {
+            self.save();
+            post(self.hub, REBUILD, 0, 0)
+        } else {
+            self.filter();
+        }
+    }
+    fn filter(&mut self) {
+        for v in &mut self.views {
+            let Some(f) = self.s.layout.frames.get(v.index) else {
+                continue;
+            };
+            v.indices = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| {
+                    i.group == f.group()
+                        && i.portal == f.portal.is_some()
+                        && i.title.to_lowercase().contains(&self.query)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            v.hover = None;
+            v.start = 0;
+            redraw(v.hw);
+        }
+    }
+    fn tray(&self, action: u32) {
+        unsafe {
+            let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+            data.cbSize = std::mem::size_of_val(&data) as _;
+            data.hWnd = self.hub;
+            data.uID = 42;
+            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            data.uCallbackMessage = TRAY;
+            data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+            let tip = wide(format!("{NAME} · 右键设置，双击显示或隐藏"));
+            data.szTip[..tip.len()].copy_from_slice(&tip);
+            Shell_NotifyIconW(action, &data);
+        }
+    }
+    fn toggle(&mut self) {
+        self.hidden = !self.hidden;
+        for v in &self.views {
+            unsafe {
+                ShowWindow(
+                    v.hw,
+                    if self.hidden {
+                        SW_HIDE
+                    } else {
+                        SW_SHOWNOACTIVATE
+                    },
+                );
+            }
+        }
+    }
+    unsafe fn shutdown(&mut self) {
+        self.shutdown = true;
+        self.save();
+        self.tray(NIM_DELETE);
+        for n in 1..=2 {
+            UnregisterHotKey(self.hub, n);
+        }
+        for v in self.views.drain(..) {
+            DestroyWindow(v.hw);
+        }
+        if let Some(e) = self.editor.take() {
+            DestroyWindow(e.hw);
+        }
+        PostQuitMessage(if self.smoke && (self.painted == 0 || self.failed) {
+            2
+        } else {
+            0
+        });
+    }
+    unsafe fn hub_event(&mut self, m: u32, w: usize, l: isize) -> Option<isize> {
+        match m {
+            READY => {
+                while let Ok((g, items)) = self.rx.try_recv() {
+                    if g == self.generation {
+                        self.accept(items)
+                    }
                 }
             }
-            LRESULT(0)
+            DIRTY => {
+                SetTimer(self.hub, 20, 750, None);
+            }
+            REFRESH => self.request(),
+            REBUILD => self.rebuild(),
+            PANEL => self.panel_action(w),
+            SHOW => self.toggle(),
+            SEARCH => self.search(),
+            CLI => {
+                #[cfg(feature = "pro")]
+                self.cli(w, l);
+            }
+            EDIT_DONE => self.finish(w != 0),
+            MENU => self.menu(w, if l < 0 { None } else { Some(l as usize) }),
+            WM_TIMER if w == 25 => {
+                KillTimer(self.hub, 25);
+                self.request();
+                post(self.hub, REBUILD, 0, 0);
+            }
+            WM_TIMER if w == 20 => {
+                KillTimer(self.hub, 20);
+                self.request();
+            }
+            WM_TIMER if w == 21 => {
+                KillTimer(self.hub, 21);
+                self.rebuild();
+            }
+            WM_TIMER if w == 22 => {
+                #[cfg(feature = "pro")]
+                self.tick();
+            }
+            WM_TIMER if w == 24 => self.shutdown(),
+            WM_TIMER if w == 23 => {
+                if self.painted < 3 || self.views.len() != 3 {
+                    self.failed = true
+                }
+                if self.s.layout.theme == 1 {
+                    self.panel_action(0);
+                    if self.editor.as_ref().is_none_or(|e| e.hw.is_null()) {
+                        self.failed = true
+                    }
+                    self.finish(false);
+                }
+                #[cfg(feature = "pro")]
+                if self.s.layout.theme == 2 {
+                    self.pro.sample();
+                    if self.pro.meter.is_empty() {
+                        self.failed = true
+                    }
+                }
+                if self.s.layout.theme < 4 {
+                    self.s.layout.theme += 1;
+                    self.painted = 0;
+                    self.rebuild();
+                } else {
+                    KillTimer(self.hub, 23);
+                    self.shutdown();
+                }
+            }
+            TRAY if l as u32 == WM_RBUTTONUP => self.menu(usize::MAX, None),
+            TRAY if l as u32 == WM_LBUTTONDBLCLK => self.toggle(),
+            WM_HOTKEY if w == 1 => self.toggle(),
+            WM_HOTKEY if w == 2 => self.search(),
+            WM_DISPLAYCHANGE => {
+                SetTimer(self.hub, 21, 600, None);
+            }
+            WM_ENDSESSION if w != 0 => self.shutdown(),
+            WM_CLOSE => self.shutdown(),
+            _ if m == self.taskbar => {
+                self.tray(NIM_ADD);
+                SetTimer(self.hub, 21, 1000, None);
+            }
+            _ => return None,
         }
-        WM_DESTROY => {
-            SURFACE.with(|s| s.replace(None));
-            PostQuitMessage(0);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
+        Some(0)
     }
 }
 
-fn main() -> Result<()> {
-    // All Win32 handles and Direct2D objects stay on this thread.
-    unsafe {
-        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("RustFramesProbe");
+unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize {
+    let result = APP.with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            // A menu runs a nested message loop. Defer scan delivery until it closes.
+            if matches!(m, READY | DIRTY | REBUILD) {
+                SetTimer(hwnd, 25, 250, None);
+            }
+            return None;
+        };
+        let a = slot.as_mut()?;
+        if a.shutdown {
+            return None;
+        }
+        if hwnd == a.hub {
+            a.hub_event(m, w, l)
+        } else if a.editor.as_ref().is_some_and(|e| e.hw == hwnd) {
+            a.editor_event(m, w)
+        } else {
+            let idx = a.views.iter().position(|v| v.hw == hwnd)?;
+            a.frame_event(idx, m, w, l)
+        }
+    });
+    result.unwrap_or_else(|| DefWindowProcW(hwnd, m, w, l))
+}
+unsafe fn start() -> Result<i32, String> {
+    let args: Vec<String> = std::env::args().collect();
+    let benchmark = args.get(1).is_some_and(|s| s == "--benchmark");
+    let smoke = benchmark || args.get(1).is_some_and(|s| s == "--smoke-test");
+    if !smoke {
+        let other = FindWindowW(wide(MCLASS).as_ptr(), title().as_ptr());
+        #[cfg(feature = "pro")]
+        if args.len() > 1 {
+            return pro::command(other, &args);
+        }
+        if !other.is_null() {
+            post(other, PANEL, 0, 0);
+            return Ok(0);
+        }
+    }
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
+    let path = home().join("settings.json");
+    let s = if !smoke && path.exists() {
+        load(&path).map_err(|e| format!("配置读取失败，原文件已保留\n{e}"))?
+    } else {
+        Settings::default()
+    };
+    for cls in [MCLASS, FCLASS, ECLASS] {
+        let name = wide(cls);
         let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
-            hInstance: instance,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpfnWndProc: Some(procedure),
-            lpszClassName: class,
-            ..Default::default()
+            hInstance: instance(),
+            lpszClassName: name.as_ptr(),
+            lpfnWndProc: Some(proc),
+            style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: if cls == ECLASS {
+                (COLOR_WINDOW + 1) as _
+            } else {
+                null_mut()
+            },
+            ..std::mem::zeroed()
         };
         if RegisterClassW(&wc) == 0 {
-            return Err(Error::from_win32());
+            return Err(std::io::Error::last_os_error().to_string());
         }
-        let title = if cfg!(feature = "pro") {
-            w!("RustFrames Pro · Direct2D 渲染测试")
+    }
+    let hub = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        wide(MCLASS).as_ptr(),
+        title().as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        0,
+        0,
+        null_mut(),
+        null_mut(),
+        instance(),
+        null(),
+    );
+    if hub.is_null() {
+        return Err("控制窗口创建失败".into());
+    }
+    let (tx, requests) = mpsc::channel::<(usize, Settings)>();
+    let (answers, rx) = mpsc::channel();
+    let id = hub as usize;
+    std::thread::spawn(move || {
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
+        let mut cache = Cache::new();
+        while let Ok(mut job) = requests.recv() {
+            while let Ok(newer) = requests.try_recv() {
+                job = newer
+            }
+            let items = scan(&job.1, &mut cache);
+            if answers.send((job.0, items)).is_err() {
+                break;
+            }
+            post(id as _, READY, 0, 0)
+        }
+        CoUninitialize()
+    });
+    let mut a = App {
+        page: 0,
+        pages: 1,
+        hub,
+        s,
+        g: Graphics::new().map_err(|e| e.to_string())?,
+        items: vec![],
+        views: vec![],
+        undo: vec![],
+        generation: 0,
+        watcher: None,
+        tx,
+        rx,
+        editor: None,
+        query: String::new(),
+        drag: None,
+        hidden: false,
+        taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+        accent: 0,
+        smoke,
+        painted: 0,
+        failed: false,
+        shutdown: false,
+        #[cfg(feature = "pro")]
+        pro: Default::default(),
+    };
+    if !smoke {
+        a.tray(NIM_ADD);
+        a.save();
+        a.watch();
+        a.request();
+        RegisterHotKey(hub, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'F' as _);
+        RegisterHotKey(hub, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'S' as _);
+        #[cfg(feature = "pro")]
+        SetTimer(hub, 22, 2000, None);
+    } else {
+        a.s.layout.theme = if benchmark { 1 } else { 0 };
+        let mut groups = DEFAULTS.to_vec();
+        if benchmark {
+            groups.extend(["工具", "资料"]);
+        }
+        for group in groups {
+            a.s.layout.ensure(group);
+            for i in 0..if benchmark { 20 } else { 1 } {
+                a.items.push(Item {
+                    title: format!("示例 {i}"),
+                    group: group.into(),
+                    path: std::env::current_exe().unwrap(),
+                    ..Default::default()
+                });
+            }
+        }
+        if benchmark {
+            SetTimer(hub, 24, 18000, None);
         } else {
-            w!("RustFrames Lite · Direct2D 渲染测试")
-        };
-        let _window = CreateWindowExW(
-            WS_EX_APPWINDOW, class, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 456, 364, None, None, instance, None,
-        )?;
-        let mut msg = MSG::default();
-        loop {
-            match GetMessageW(&mut msg, None, 0, 0).0 {
-                -1 => return Err(Error::from_win32()),
-                0 => std::process::exit(msg.wParam.0 as i32),
-                _ => {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+            SetTimer(hub, 23, 1200, None);
+        }
+    }
+    APP.with(|s| s.replace(Some(a)));
+    post(hub, REBUILD, 0, 0);
+    let mut msg: MSG = std::mem::zeroed();
+    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        if msg.message == WM_KEYDOWN && (msg.wParam == 27 || msg.wParam == 13) {
+            let editor = APP.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .and_then(|a| a.editor.as_ref().map(|e| (e.edit, e.kind)))
+            });
+            if let Some((edit, kind)) = editor {
+                if edit == msg.hwnd
+                    && (msg.wParam == 27
+                        || !matches!(kind, 21 | 24 | 28 | 37 | 38)
+                        || GetKeyState(VK_CONTROL as i32) < 0)
+                {
+                    post(hub, EDIT_DONE, (msg.wParam == 13) as _, 0);
+                    continue;
                 }
             }
         }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    APP.with(|s| s.replace(None));
+    CoUninitialize();
+    Ok(msg.wParam as _)
+}
+fn main() {
+    match unsafe { start() } {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            if std::env::args().len() == 1 {
+                message(&e)
+            }
+            std::process::exit(1)
+        }
     }
 }
-
-#[test]
-fn columns_follow_available_width() {
-    assert_eq!(columns(0), 1);
-    assert_eq!(columns(407), 3);
-    assert_eq!(columns(408), 4);
-    assert_eq!(columns(4096), 12);
-}
+mod evidence;
+mod moves;

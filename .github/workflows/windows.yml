@@ -1,13 +1,42 @@
 name: Windows
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   build:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [Lite, Pro]
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test
-      - run: cargo build --release
-      - run: cargo test --features pro
-      - run: cargo build --release --features pro
+      - name: Verify format, test and compile
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $features = @()
+          if ('${{ matrix.edition }}' -eq 'Pro') { $features = @('--features','pro') }
+          cargo test --locked @features
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release @features
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise Direct2D and package portable app
+        shell: pwsh
+        run: |
+          $name = 'RustFrames-${{ matrix.edition }}'
+          New-Item -ItemType Directory -Path package
+          Copy-Item target/release/rustframes.exe "package/$name.exe"
+          Copy-Item LICENSE,README.md,TESTING.md -Destination package
+          Copy-Item licenses package -Recurse
+          $process = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(30000)) { throw 'Window test timed out' }
+          if ($process.ExitCode -ne 0) { throw "Rendering failed ($($process.ExitCode))" }
+          Get-FileHash "package/$name.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustFrames-${{ matrix.edition }}-x64
+          path: package/
+          if-no-files-found: error
+          retention-days: 30

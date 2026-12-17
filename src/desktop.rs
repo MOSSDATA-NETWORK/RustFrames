@@ -1,0 +1,613 @@
+use super::*;
+
+pub unsafe fn work(r: &RECT) -> RECT {
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of_val(&mi) as _;
+    GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mi);
+    mi.rcWork
+}
+fn constrain(p: [i32; 4]) -> [i32; 4] {
+    let [x, y, w, h] = p;
+    let r = RECT {
+        left: x,
+        top: y,
+        right: x.saturating_add(w),
+        bottom: y.saturating_add(h),
+    };
+    let a = unsafe { work(&r) };
+    let w = w.clamp(240, (a.right - a.left).max(240));
+    let h = h.clamp(88, (a.bottom - a.top).max(88));
+    [
+        x.clamp(a.left, (a.right - w).max(a.left)),
+        y.clamp(a.top, (a.bottom - h).max(a.top)),
+        w,
+        h,
+    ]
+}
+unsafe fn shape(h: HWND, l: &Layout, f: &Frame) {
+    let g = grid(h, l);
+    if g.w < 1 || g.h < 1 {
+        return;
+    }
+    let theme = f.theme.unwrap_or(l.theme);
+    let r = g.px(match theme {
+        2 => l.radius + 12,
+        0 => l.radius / 2,
+        _ => l.radius,
+    }) * 2;
+    let region = CreateRoundRectRgn(0, 0, g.w + 1, g.h + 1, r.max(1), r.max(1));
+    if SetWindowRgn(h, region, 1) == 0 {
+        DeleteObject(region);
+    }
+    let alpha = match theme {
+        0 => l.alpha.saturating_add(18),
+        1 => l.alpha.saturating_sub(36),
+        2 => l.alpha.saturating_sub(16),
+        _ => l.alpha,
+    };
+    SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
+}
+impl App {
+    pub unsafe fn rebuild(&mut self) {
+        self.drag = None;
+        for v in self.views.drain(..) {
+            DestroyWindow(v.hw);
+        }
+        let l = &self.s.layout;
+        let a = work(&RECT {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        });
+        let scale = GetDpiForSystem() as f32 / 96.;
+        let px = |v: i32| (v as f32 * scale) as i32;
+        let gap = px(12);
+        let mut x = a.left + gap;
+        let mut y = a.top + gap;
+        let width = px((4 * (l.icon + 2 * l.gap).max(86)).max(380));
+        let height = px(40 + l.icon + l.gap + if l.captions { l.font + 14 } else { 6 });
+        let mut col = 0;
+        let mut page = 0;
+        let mut occupied = Vec::<[i32; 4]>::new();
+        for f in l.frames.iter().filter(|f| !f.hidden) {
+            if let Some(pos) = f.pos {
+                occupied.push(constrain(pos));
+            }
+        }
+        for (index, f) in l.frames.iter().enumerate() {
+            if f.hidden {
+                continue;
+            }
+            let t = f.theme.unwrap_or(l.theme);
+            let mut w = width;
+            let mut h = if f.ordinary() || f.portal.is_some() {
+                height
+            } else {
+                height.max(px(165))
+            };
+            if t == 3 && index > 0 {
+                w = px(272);
+                h = 2 * height - px(40);
+            }
+            if t == 4 {
+                w = px(48)
+            }
+            let folded = f.collapsed || l.auto_hide || t == 4;
+            let row = if folded { px(40) } else { h };
+            if f.pos.is_none() {
+                if t == 3
+                    && index < 3
+                    && a.right - a.left > px(540)
+                    && a.bottom - a.top > height * 3 + gap * 3
+                {
+                    w = if index == 0 { px(496) + gap } else { px(248) };
+                    x = a.left + gap + if index == 2 { px(248) + gap } else { 0 };
+                    y = a.top + gap + if index > 0 { height + gap } else { 0 };
+                }
+                loop {
+                    if y + row > a.bottom && y > a.top + gap {
+                        x += col.max(w) + gap;
+                        y = a.top + gap;
+                        col = 0
+                    }
+                    if x + w > a.right && x > a.left + gap {
+                        x = a.left + gap;
+                        y = a.top + gap;
+                        page += 1;
+                        occupied.clear();
+                        col = 0;
+                    }
+                    if let Some([xx, yy, ww, hh]) =
+                        occupied.iter().copied().find(|&[xx, yy, ww, hh]| {
+                            x < xx + ww && x + w > xx && y < yy + hh && y + row > yy
+                        })
+                    {
+                        y = yy + hh + gap;
+                        col = col.max(xx + ww - x);
+                        continue;
+                    }
+                    break;
+                }
+                occupied.push([x, y, w, row]);
+            }
+            let bento = [x, y, w, h];
+            let pos = constrain(f.pos.unwrap_or(bento));
+            if f.pos.is_none() {
+                y += row + gap;
+                col = col.max(w);
+                if self.page != page {
+                    continue;
+                }
+            } else if self.page != 0 {
+                continue;
+            }
+            let [x0, y0, ww, hh] = pos;
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
+                wide(FCLASS).as_ptr(),
+                wide(format!("{} · {}", NAME, f.title)).as_ptr(),
+                WS_POPUP | WS_CLIPCHILDREN,
+                x0,
+                y0,
+                ww,
+                hh,
+                null_mut(),
+                null_mut(),
+                instance(),
+                null(),
+            );
+            if hwnd.is_null() {
+                self.failed = true;
+                continue;
+            }
+            DragAcceptFiles(hwnd, 1);
+            if folded {
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    if t == 4 { grid(hwnd, l).px(48) } else { ww },
+                    grid(hwnd, l).head,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            shape(hwnd, l, f);
+            self.views.push(View {
+                hw: hwnd,
+                index,
+                folded,
+                ..Default::default()
+            });
+            if !self.hidden {
+                if l.animate {
+                    AnimateWindow(hwnd, 110, AW_BLEND);
+                }
+                SetWindowPos(
+                    hwnd,
+                    if l.pin_desktop { HWND_BOTTOM } else { HWND_TOP },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+        self.pages = page + 1;
+        if self.page >= self.pages {
+            self.page = 0;
+            post(self.hub, REBUILD, 0, 0);
+            return;
+        }
+        self.filter();
+        for v in &self.views {
+            post(v.hw, DECORATE, 0, 0)
+        }
+    }
+    fn launch(&self, idx: usize) {
+        if let Some(i) = self.items.get(idx) {
+            open(&i.path)
+        }
+    }
+    unsafe fn fold(&mut self, k: usize, folded: bool) {
+        let v = &mut self.views[k];
+        let h = v.hw;
+        let l = &self.s.layout;
+        let f = &l.frames[v.index];
+        let g = grid(h, l);
+        if folded == v.folded {
+            return;
+        }
+        v.folded = folded;
+        let hnew = if folded {
+            g.head
+        } else {
+            f.pos
+                .map(|p| p[3])
+                .unwrap_or(g.head + g.row * 2)
+                .clamp(g.head + g.row, 4096)
+        };
+        let r = rect_of(h);
+        let area = work(&r);
+        let bottom = area.bottom;
+        let w = if f.theme.unwrap_or(l.theme) == 4 {
+            if folded {
+                g.px(48)
+            } else {
+                f.pos
+                    .map(|p| p[2])
+                    .unwrap_or(g.px(388))
+                    .clamp(g.px(252), 4096)
+            }
+        } else {
+            g.w
+        };
+        SetWindowPos(
+            h,
+            if folded && l.pin_desktop {
+                HWND_BOTTOM
+            } else {
+                HWND_TOP
+            },
+            r.left.min(area.right - w),
+            r.top.min(bottom - hnew),
+            w,
+            hnew,
+            SWP_NOACTIVATE,
+        );
+        shape(h, l, f);
+        redraw(h);
+    }
+    unsafe fn render(&mut self, k: usize) {
+        let v = &mut self.views[k];
+        let h = v.hw;
+        let mut ps = std::mem::zeroed();
+        BeginPaint(h, &mut ps);
+        let l = &self.s.layout;
+        let gr = grid(h, l);
+        if let Some(f) = l.frames.get(v.index).filter(|_| gr.w > 0 && gr.h > 0) {
+            let items = v
+                .indices
+                .iter()
+                .filter_map(|&n| self.items.get(n))
+                .collect::<Vec<_>>();
+            let body = f
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .replace("**", "")
+                .replace("# ", "");
+            #[cfg(feature = "pro")]
+            let body = if f.meter {
+                self.pro.meter.clone()
+            } else {
+                body
+            };
+            if v.canvas.is_none() {
+                v.canvas = self.g.surface(h, gr.w as _, gr.h as _).ok()
+            }
+            if let Some(canvas) = &mut v.canvas {
+                match canvas.paint(
+                    &self.g,
+                    l,
+                    f,
+                    &gr,
+                    &items,
+                    v.start,
+                    v.hover,
+                    &body,
+                    self.accent,
+                ) {
+                    Ok(()) => {
+                        self.painted += 1;
+                        if self.smoke && !v.folded && !canvas.has_icons() {
+                            self.failed = true
+                        }
+                    }
+                    Err(e) => {
+                        v.canvas = None;
+                        if e.code().0 as u32 == 0x8899000c {
+                            post(h, DECORATE, 0, 0)
+                        } else {
+                            self.failed = true
+                        }
+                    }
+                }
+            } else {
+                self.failed = true
+            }
+        }
+        EndPaint(h, &ps);
+    }
+    unsafe fn drop_files(&mut self, k: usize, drop: HDROP) {
+        let mut paths = vec![];
+        for i in 0..DragQueryFileW(drop, u32::MAX, null_mut(), 0) {
+            let mut path = vec![0; DragQueryFileW(drop, i, null_mut(), 0) as usize + 1];
+            DragQueryFileW(drop, i, path.as_mut_ptr(), path.len() as _);
+            paths.push(PathBuf::from(decode(&path)))
+        }
+        DragFinish(drop);
+        let f = &self.s.layout.frames[self.views[k].index];
+        if !f.ordinary() {
+            message("请拖入普通分区，映射与组件只读。");
+            return;
+        }
+        let group = f.group().to_string();
+        self.checkpoint();
+        for p in paths {
+            if !self.s.layout.extra.contains(&p) {
+                self.s.layout.extra.push(p.clone())
+            }
+            self.s.layout.manual.insert(p, group.clone());
+        }
+        self.changed()
+    }
+    unsafe fn end_drag(&mut self) {
+        let Some((_, item, origin)) = self.drag.take() else {
+            return;
+        };
+        ReleaseCapture();
+        let pt = pointer();
+        if (pt.x - origin.x).abs() + (pt.y - origin.y).abs() < 6 {
+            return;
+        }
+        let Some(k) = self.views.iter().position(|v| v.hw == WindowFromPoint(pt)) else {
+            return;
+        };
+        let v = &self.views[k];
+        let f = &self.s.layout.frames[v.index];
+        if !f.ordinary() || self.items[item].portal {
+            return;
+        }
+        let p = local(v.hw);
+        let g = grid(v.hw, &self.s.layout);
+        let other = g
+            .hit(p.x, p.y, v.start)
+            .and_then(|n| v.indices.get(n))
+            .copied();
+        let group = f.group().to_string();
+        self.checkpoint();
+        let it = &self.items[item];
+        let l = &mut self.s.layout;
+        if !it.key.is_empty() {
+            l.remembered.insert(it.key.clone(), group.clone());
+        }
+        l.manual.insert(it.path.clone(), group);
+        let mut order: Vec<_> = self
+            .items
+            .iter()
+            .filter(|i| !i.portal && i.path != it.path)
+            .map(|i| i.path.clone())
+            .collect();
+        let j = other
+            .and_then(|n| order.iter().position(|p| *p == self.items[n].path))
+            .unwrap_or(order.len());
+        order.insert(j, it.path.clone());
+        l.order = order;
+        self.changed();
+    }
+    pub unsafe fn frame_event(
+        &mut self,
+        k: usize,
+        m: u32,
+        w: usize,
+        lparam: isize,
+    ) -> Option<isize> {
+        let v = &self.views[k];
+        let h = v.hw;
+        let idx = v.index;
+        let l = &self.s.layout;
+        let f = l.frames.get(idx)?;
+        let g = grid(h, l);
+        let p = local(h);
+        let hit = g.hit(p.x, p.y, v.start);
+        let item = hit.and_then(|n| v.indices.get(n)).copied();
+        let auto = l.auto_hide || f.theme.unwrap_or(l.theme) == 4;
+        match m {
+            WM_NCHITTEST => {
+                let x = lparam as i16 as i32;
+                let y = (lparam >> 16) as i16 as i32;
+                let r = rect_of(h);
+                let edge = g.px(6);
+                let left = x - r.left < edge;
+                let top = y - r.top < edge;
+                let right = r.right - x <= edge;
+                let bottom = r.bottom - y <= edge;
+                let mut zone = HTCLIENT;
+                if !f.locked && !v.folded {
+                    zone = match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ => HTCLIENT,
+                    };
+                }
+                if zone == HTCLIENT
+                    && y - r.top < g.head
+                    && x - r.left < g.w - 3 * g.head
+                    && !f.locked
+                    && !v.folded
+                {
+                    zone = HTCAPTION
+                }
+                return Some(zone as _);
+            }
+            WM_SYSCOMMAND if w & 0xfff0 == SC_MINIMIZE as usize => {}
+            WM_PAINT => self.render(k),
+            WM_ERASEBKGND => return Some(1),
+            WM_SIZE | DECORATE => {
+                shape(h, l, f);
+                redraw(h);
+            }
+            WM_GETMINMAXINFO => {
+                let mm = &mut *(lparam as *mut MINMAXINFO);
+                mm.ptMinTrackSize = POINT {
+                    x: g.px(246),
+                    y: g.head + g.row,
+                };
+            }
+            WM_DPICHANGED => {
+                let r = *(lparam as *const RECT);
+                SetWindowPos(
+                    h,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                post(h, DECORATE, 0, 0);
+            }
+            WM_EXITSIZEMOVE => {
+                let r = rect_of(h);
+                let snap = |n: i32| {
+                    if l.snap {
+                        (n as f32 / 12.).round() as i32 * 12
+                    } else {
+                        n
+                    }
+                };
+                let pos = constrain([
+                    snap(r.left),
+                    snap(r.top),
+                    r.right - r.left,
+                    r.bottom - r.top,
+                ]);
+                self.checkpoint();
+                self.s.layout.frames[idx].pos = Some(pos);
+                self.save();
+                SetWindowPos(
+                    h,
+                    if self.s.layout.pin_desktop {
+                        HWND_BOTTOM
+                    } else {
+                        HWND_TOP
+                    },
+                    pos[0],
+                    pos[1],
+                    pos[2],
+                    pos[3],
+                    SWP_NOACTIVATE,
+                );
+                post(h, DECORATE, 0, 0);
+            }
+            WM_DROPFILES => self.drop_files(k, w as _),
+            WM_CONTEXTMENU | WM_RBUTTONUP | WM_NCRBUTTONUP => {
+                post(self.hub, MENU, idx, item.map_or(-1, |n| n as _))
+            }
+            WM_NCLBUTTONDBLCLK => {
+                self.checkpoint();
+                self.s.layout.frames[idx].collapsed = true;
+                self.fold(k, true);
+                self.save();
+            }
+            WM_LBUTTONDOWN if p.y < g.head => {
+                if g.w <= g.px(60) && v.folded {
+                    self.fold(k, false)
+                } else if p.x >= g.w - g.head {
+                    post(self.hub, MENU, idx, -1)
+                } else if p.x >= g.w - 2 * g.head || v.folded {
+                    let collapse = !v.folded;
+                    self.checkpoint();
+                    self.s.layout.frames[idx].collapsed = collapse;
+                    self.fold(k, collapse);
+                    self.save();
+                } else if p.x >= g.w - 3 * g.head {
+                    if f.tabs.is_empty() {
+                        self.edit(22, idx, None)
+                    } else {
+                        self.next(idx)
+                    }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(n) = item {
+                    self.drag = Some((k, n, pointer()));
+                    SetCapture(h);
+                }
+            }
+            WM_LBUTTONUP => self.end_drag(),
+            WM_CAPTURECHANGED => self.drag = None,
+            WM_LBUTTONDBLCLK => {
+                if let Some(n) = item {
+                    self.launch(n)
+                } else if f.note.is_some() {
+                    self.edit(24, idx, None)
+                } else {
+                    self.search()
+                }
+            }
+            WM_MOUSEMOVE => {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as _,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+                KillTimer(h, 1);
+                if auto && v.folded && !f.collapsed {
+                    self.fold(k, false)
+                } else if v.hover != hit {
+                    self.views[k].hover = hit;
+                    redraw(h)
+                }
+            }
+            WM_MOUSELEAVE => {
+                self.views[k].hover = None;
+                redraw(h);
+                if auto {
+                    SetTimer(h, 1, 750, None);
+                }
+            }
+            WM_TIMER if w == 1 => {
+                if WindowFromPoint(pointer()) != h && self.drag.is_none() {
+                    KillTimer(h, 1);
+                    self.fold(k, true)
+                }
+            }
+            WM_MOUSEWHEEL if GetKeyState(VK_CONTROL as i32) < 0 => {
+                if self.pages > 1 {
+                    self.page = (self.page
+                        + if (w >> 16) as i16 > 0 {
+                            self.pages - 1
+                        } else {
+                            1
+                        })
+                        % self.pages;
+                    post(self.hub, REBUILD, 0, 0)
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let up = (w >> 16) as i16 > 0;
+                let max = v.indices.len().div_ceil(g.cols).saturating_sub(g.rows) * g.cols;
+                self.views[k].start = if up {
+                    v.start.saturating_sub(g.cols)
+                } else {
+                    (v.start + g.cols).min(max)
+                };
+                redraw(h)
+            }
+            WM_CLOSE => {
+                self.views[k].folded = true;
+                ShowWindow(h, SW_HIDE);
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+    fn next(&mut self, index: usize) {
+        let f = &mut self.s.layout.frames[index];
+        f.active = (f.active + 1) % (f.tabs.len() + 1);
+        self.save();
+        self.filter()
+    }
+}
