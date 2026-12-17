@@ -1,6 +1,6 @@
 [package]
 name = "rustframes"
-version = "0.2.0-beta.1"
+version = "0.3.0-rc.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MOSSDATA-NETWORK/RustFrames"
@@ -8,9 +8,10 @@ publish = false
 
 [features]
 default = []
-pro = []
+pro = ["dep:pulldown-cmark"]
 
 [dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 notify = "8"
@@ -21,7 +22,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Controls", "Win32_Storage_FileSystem",
-    "Win32_UI_Accessibility", "Win32_System_Performance", "Win32_System_Power"
+    "Win32_UI_Accessibility", "Win32_System_Performance", "Win32_System_Power","Win32_System_Time","Win32_UI_Shell_Common","Win32_System_Console"
 ] }
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
@@ -31,9 +32,9 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Com_StructuredStorage","Win32_System_Ole",
     "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_Common","Win32_UI_Shell_PropertiesSystem","Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",

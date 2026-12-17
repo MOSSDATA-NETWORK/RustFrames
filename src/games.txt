@@ -1,0 +1,371 @@
+幻兽帕鲁|palworld|palworld-win64-shipping
+三角洲行动|三角洲|delta force|deltaforce
+逆战|nzgame
+逆战未来|nz mobile
+穿越火线|crossfire
+穿越火线高清竞技大区|cfhd
+英雄联盟|league of legends|leagueclient|lol
+地下城与勇士|dnf|dungeon fighter online
+qq飞车
+qq炫舞
+qq三国
+qq华夏
+qq堂
+qq幻想
+qq自由幻想
+天涯明月刀
+剑灵|blade and soul
+剑网3|剑网三
+剑侠世界
+剑侠情缘
+诛仙
+梦幻西游
+大话西游2
+大话西游3
+天下3
+倩女幽魂
+新天龙八部
+征途
+问道
+魔域
+传奇世界
+热血传奇
+冒险岛|maplestory
+彩虹岛|latale
+跑跑卡丁车|kartrider
+泡泡堂
+洛奇英雄传|vindictus
+龙之谷|dragon nest
+完美世界国际版
+永劫无间|naraka bladepoint
+第五人格|identity v
+燕云十六声|where winds meet
+逆水寒
+明日之后|lifeafter
+萤火突击|lost light
+无尽的拉格朗日
+阴阳师|onmyoji
+蛋仔派对|eggy party
+梦幻模拟战|langrisser
+原神|genshin impact|yuanshen
+崩坏3|honkai impact 3rd
+崩坏：星穹铁道|starrail|honkai star rail
+绝区零|zenless zone zero|zenlesszonezero
+鸣潮|wuthering waves
+战双帕弥什|punishing gray raven
+幻塔|tower of fantasy
+明日方舟：终末地|arknights endfield
+尘白禁区|snowbreak
+无限暖暖|infinity nikki
+恋与深空|love and deepspace
+黑神话：悟空|black myth wukong|b1-win64-shipping
+仙剑奇侠传七|sword and fairy 7
+仙剑奇侠传六
+仙剑奇侠传四
+古剑奇谭三
+古剑奇谭二
+轩辕剑柒
+河洛群侠传
+侠客风云传
+逸剑风云决
+太吾绘卷
+鬼谷八荒|tale of immortal
+戴森球计划|dyson sphere program
+了不起的修仙模拟器
+中国式家长
+隐形守护者
+烟火|firework
+山河旅探
+风来之国|eastward
+波西亚时光|my time at portia
+沙石镇时光|my time at sandrock
+暖雪|warm snow
+枪火重生|gunfire reborn
+动物派对|猛兽派对|party animals
+鹅鸭杀|goose goose duck
+人类一败涂地|human fall flat
+胡闹厨房|overcooked
+胡闹厨房2|overcooked 2
+双人成行|it takes two
+双影奇境|split fiction
+逃出生天|a way out
+糖豆人|fall guys
+元梦之星
+王者荣耀|honor of kings
+王者荣耀世界
+暗区突围：无限|arena breakout infinite
+无畏契约|valorant
+和平精英
+绝地求生|pubg|tslgame
+反恐精英2|cs2|counter-strike 2
+反恐精英：全球攻势|csgo
+反恐精英online|cso
+反恐精英：起源|counter-strike source
+刀塔2|dota 2|dota2
+刀塔霸业|dota underlords
+军团要塞2|team fortress 2
+半衰期|half-life
+半衰期2|half-life 2|hl2
+半衰期：爱莉克斯|half-life alyx
+求生之路|left 4 dead
+求生之路2|left 4 dead 2|left4dead2
+传送门|portal
+传送门2|portal 2|portal2
+盖瑞模组|garry's mod
+apex英雄|apex legends|r5apex
+泰坦陨落2|titanfall 2
+战地1|battlefield 1|bf1
+战地5|battlefield v|bfv
+战地4|battlefield 4
+战地2042|battlefield 2042
+战地6|battlefield 6
+使命召唤：战区|warzone
+使命召唤：现代战争|call of duty modern warfare
+使命召唤：现代战争2|modern warfare ii
+使命召唤：现代战争3|modern warfare iii
+使命召唤：黑色行动6|black ops 6
+彩虹六号：围攻|rainbow six siege|rainbowsix
+堡垒之夜|fortnite
+守望先锋|overwatch
+守望先锋2|overwatch 2
+魔兽世界|world of warcraft|wow
+炉石传说|hearthstone
+暗黑破坏神2|diablo ii
+暗黑破坏神3|diablo iii
+暗黑破坏神4|diablo iv|diablo 4
+风暴英雄|heroes of the storm
+魔兽争霸3|warcraft iii
+星际争霸|starcraft
+星际争霸2|starcraft ii
+战舰世界|world of warships
+坦克世界|world of tanks
+战争雷霆|war thunder
+星际战甲|warframe
+命运2|destiny 2
+逃离塔科夫|escape from tarkov
+猎杀对决|hunt showdown
+严阵以待|ready or not
+人间地狱|hell let loose
+战术小队|squad
+武装突袭3|arma 3
+全境封锁|the division
+全境封锁2|the division 2
+绝地潜兵2|helldivers 2
+深岩银河|deep rock galactic
+收获日2|payday 2
+收获日3|payday 3
+黎明杀机|dead by daylight
+恐鬼症|phasmophobia
+致命公司|lethal company
+漫威争锋|marvel rivals
+最终幻想14|final fantasy xiv|ffxiv
+最终幻想15|final fantasy xv
+最终幻想16|final fantasy xvi
+最终幻想7重制版|final fantasy vii remake
+最终幻想7重生|final fantasy vii rebirth
+失落的方舟|lost ark
+激战2|guild wars 2
+黑色沙漠|black desert
+上古卷轴online|the elder scrolls online
+流放之路|path of exile
+流放之路2|path of exile 2
+最后纪元|last epoch
+恐怖黎明|grim dawn
+火炬之光2|torchlight ii
+侠盗猎车手5|gta v|gta5|grand theft auto v
+侠盗猎车手4|gta iv|grand theft auto iv
+侠盗猎车手：圣安地列斯|gta sa
+荒野大镖客2|red dead redemption 2|rdr2
+荒野大镖客|red dead redemption
+赛博朋克2077|cyberpunk 2077|cyberpunk2077
+巫师3|the witcher 3|witcher3
+巫师2|the witcher 2
+艾尔登法环|elden ring|eldenring
+艾尔登法环：黑夜君临|elden ring nightreign
+黑暗之魂|dark souls
+黑暗之魂2|dark souls ii
+黑暗之魂3|dark souls iii
+只狼|sekiro
+装甲核心6|armored core vi
+匹诺曹的谎言|lies of p
+仁王|nioh
+仁王2|nioh 2
+卧龙：苍天陨落|wo long fallen dynasty
+对马岛之魂|ghost of tsushima
+博德之门3|baldur's gate 3|bg3
+神界原罪2|divinity original sin 2
+极乐迪斯科|disco elysium
+天国拯救|kingdom come deliverance
+天国拯救2|kingdom come deliverance ii
+霍格沃茨之遗|hogwarts legacy
+星空|starfield
+上古卷轴5|skyrim|skyrimse
+辐射4|fallout 4|fallout4
+辐射76|fallout 76
+辐射新维加斯|fallout new vegas
+死亡搁浅|death stranding
+战神|god of war
+战神：诸神黄昏|god of war ragnarok
+地平线：零之曙光|horizon zero dawn
+地平线：西之绝境|horizon forbidden west
+最后生还者|the last of us
+最后生还者2|the last of us part ii
+往日不再|days gone
+神秘海域4|uncharted 4
+漫威蜘蛛侠|marvel's spider-man
+漫威蜘蛛侠2|marvel's spider-man 2
+古墓丽影|tomb raider
+古墓丽影：崛起|rise of the tomb raider
+古墓丽影：暗影|shadow of the tomb raider
+刺客信条：奥德赛|assassin's creed odyssey
+刺客信条：起源|assassin's creed origins
+刺客信条：英灵殿|assassin's creed valhalla
+刺客信条：幻景|assassin's creed mirage
+刺客信条：影|assassin's creed shadows
+孤岛惊魂3|far cry 3
+孤岛惊魂4|far cry 4
+孤岛惊魂5|far cry 5
+孤岛惊魂6|far cry 6
+看门狗|watch dogs
+看门狗2|watch dogs 2
+看门狗：军团|watch dogs legion
+无主之地2|borderlands 2
+无主之地3|borderlands 3
+无主之地4|borderlands 4
+毁灭战士|doom
+毁灭战士永恒|doom eternal
+生化奇兵：无限|bioshock infinite
+地铁：离去|metro exodus
+消逝的光芒|dying light
+消逝的光芒2|dying light 2
+丧尸围城|dead rising
+寂静岭2|silent hill 2
+生化危机2|resident evil 2
+生化危机3|resident evil 3
+生化危机4|resident evil 4
+生化危机5|resident evil 5
+生化危机6|resident evil 6
+生化危机7|resident evil 7
+生化危机8|resident evil village
+怪物猎人世界|monster hunter world
+怪物猎人崛起|monster hunter rise
+怪物猎人荒野|monster hunter wilds
+鬼泣5|devil may cry 5
+尼尔机械纪元|nier automata
+街头霸王6|street fighter 6
+铁拳8|tekken 8
+拳皇15|the king of fighters xv
+真人快打1|mortal kombat 1
+如龙7|yakuza like a dragon
+如龙8|like a dragon infinite wealth
+女神异闻录5皇家版|persona 5 royal
+女神异闻录3 reload|persona 3 reload
+我的世界|minecraft|minecraft launcher
+泰拉瑞亚|terraria
+饥荒|don't starve
+饥荒联机版|don't starve together
+森林|the forest
+森林之子|sons of the forest
+方舟生存进化|ark survival evolved
+方舟生存飞升|ark survival ascended
+七日杀|7 days to die
+七日世界|once human
+英灵神殿|valheim
+腐蚀|rustclient
+木筏求生|raft
+深海迷航|subnautica
+深海迷航：零度之下|subnautica below zero
+无人深空|no man's sky
+星露谷物语|stardew valley|stardewvalley
+环世界|rimworld
+异星工厂|factorio
+幸福工厂|satisfactory
+缺氧|oxygen not included
+城市天际线|cities skylines
+城市天际线2|cities skylines ii
+模拟人生4|the sims 4
+模拟农场22|farming simulator 22
+模拟农场25|farming simulator 25
+文明5|sid meier's civilization v
+文明6|sid meier's civilization vi|civilizationvi
+文明7|sid meier's civilization vii
+帝国时代2决定版|age of empires ii definitive edition
+帝国时代4|age of empires iv
+红色警戒2|red alert 2
+红色警戒3|red alert 3
+全面战争：三国|total war three kingdoms
+全面战争：战锤3|total war warhammer iii
+钢铁雄心4|hearts of iron iv
+欧陆风云4|europa universalis iv
+十字军之王3|crusader kings iii
+群星|stellaris
+维多利亚3|victoria 3
+骑马与砍杀2|mount and blade ii bannerlord
+骑马与砍杀战团|mount and blade warband
+冰汽时代|frostpunk
+冰汽时代2|frostpunk 2
+纪元1800|anno 1800
+帝国神话|myth of empires
+三国志14
+三国杀
+极限竞速地平线4|forza horizon 4
+极限竞速地平线5|forza horizon 5
+极品飞车热度|need for speed heat
+极品飞车不羁|need for speed unbound
+神力科莎|assetto corsa
+尘埃拉力赛2|dirt rally 2.0
+欧洲卡车模拟2|euro truck simulator 2
+美国卡车模拟|american truck simulator
+微软飞行模拟|microsoft flight simulator
+火箭联盟|rocket league
+足球经理2024|football manager 2024
+nba 2k25
+ea sports fc 25
+空洞骑士|hollow knight
+空洞骑士丝之歌|hollow knight silksong
+蔚蓝|celeste
+死亡细胞|dead cells
+哈迪斯|hades
+哈迪斯2|hades ii
+杀戮尖塔|slay the spire
+以撒的结合|the binding of isaac
+小丑牌|balatro
+吸血鬼幸存者|vampire survivors
+土豆兄弟|brotato
+茶杯头|cuphead
+挺进地牢|enter the gungeon
+传说之下|undertale
+三角符文|deltarune
+雨中冒险2|risk of rain 2
+潜水员戴夫|dave the diver
+奥日与黑暗森林|ori and the blind forest
+奥日与萤火意志|ori and the will of the wisps
+星际拓荒|outer wilds
+雨世界|rain world
+风之旅人|journey
+光遇|sky children of the light
+旅者之歌|wandersong
+小小梦魇|little nightmares
+小小梦魇2|little nightmares ii
+地狱边境|limbo
+深入|inside
+纸嫁衣
+植物大战僵尸|plants vs zombies
+愤怒的小鸟|angry birds
+铲子骑士|shovel knight
+神之亵渎|blasphemous
+神之亵渎2|blasphemous 2
+黑帝斯|hadesgame
+戴夫大战僵尸
+魔法工艺|magicraft
+大侠立志传
+完蛋我被美女包围了
+饿殍明末千里行
+弈仙牌
+动物井|animal well
+山羊模拟器3|goat simulator 3
+太空狼人杀|among us
+节奏医生|rhythm doctor
+冰与火之舞|a dance of fire and ice
+喵斯快跑|muse dash
+雀魂|mahjong soul

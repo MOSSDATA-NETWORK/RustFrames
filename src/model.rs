@@ -31,6 +31,7 @@ pub struct Frame {
     pub alarm: u64,
     pub repeat: u64,
     pub meter: bool,
+    pub widget: Option<String>,
 }
 impl Frame {
     pub fn new(title: &str) -> Self {
@@ -45,7 +46,7 @@ impl Frame {
             .map_or(&self.title, String::as_str)
     }
     pub fn ordinary(&self) -> bool {
-        self.portal.is_none() && self.note.is_none() && !self.meter
+        self.portal.is_none() && self.note.is_none() && !self.meter && self.widget.is_none()
     }
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -60,9 +61,14 @@ pub struct Layout {
     pub font: i32,
     pub auto_hide: bool,
     pub animate: bool,
+    pub motion: u8,
+    pub blur: u8,
+    pub guides: bool,
+    pub quiet: bool,
     pub snap: bool,
     pub pin_desktop: bool,
     pub captions: bool,
+    pub tile: bool,
     pub wallpaper: bool,
     pub manual: BTreeMap<PathBuf, String>,
     pub order: Vec<PathBuf>,
@@ -81,9 +87,14 @@ impl Default for Layout {
             font: 13,
             auto_hide: false,
             animate: false,
+            motion: 0,
+            blur: 5,
+            guides: true,
+            quiet: false,
             snap: true,
             pin_desktop: true,
             captions: true,
+            tile: false,
             wallpaper: false,
             manual: Default::default(),
             order: vec![],
@@ -104,6 +115,8 @@ impl Layout {
     }
     pub fn normalize(&mut self) {
         self.theme = self.theme.min(4);
+        self.motion = self.motion.min(4);
+        self.blur = self.blur.min(20);
         self.icon = self.icon.clamp(20, 96);
         self.gap = self.gap.clamp(4, 40);
         self.radius = self.radius.clamp(0, 48);
@@ -120,6 +133,11 @@ impl Layout {
 pub struct Settings {
     pub layout: Layout,
     pub watch: bool,
+    pub move_to: BTreeMap<String, PathBuf>,
+    pub hide_icons: bool,
+    pub last_display: String,
+    pub displays: BTreeMap<String, Vec<(String, Option<[i32; 4]>)>>,
+    pub disabled_plugins: Vec<String>,
     pub rules: String,
     pub profiles: BTreeMap<String, Layout>,
     pub auto_profiles: String,
@@ -132,6 +150,11 @@ impl Default for Settings {
         Self {
             layout: Layout::default(),
             watch: true,
+            move_to: Default::default(),
+            hide_icons: false,
+            last_display: String::new(),
+            displays: Default::default(),
+            disabled_plugins: vec![],
             rules: String::new(),
             profiles: BTreeMap::new(),
             auto_profiles: String::new(),

@@ -1,0 +1,292 @@
+use super::*;
+#[derive(Default)]
+pub struct Draft {
+    pub rules: Vec<String>,
+    pub items: Vec<Item>,
+    pub overrides: std::collections::BTreeMap<PathBuf, String>,
+}
+unsafe fn value(h: HWND) -> String {
+    let mut b = vec![0; GetWindowTextLengthW(h) as usize + 1];
+    GetWindowTextW(h, b.as_mut_ptr(), b.len() as _);
+    decode(&b).trim().into()
+}
+unsafe fn set(h: HWND, s: &str) {
+    SetWindowTextW(h, wide(s).as_ptr());
+}
+fn preview(
+    items: &[Item],
+    s: &Settings,
+    rules: &[String],
+    overrides: &std::collections::BTreeMap<PathBuf, String>,
+) -> Vec<Item> {
+    let parsed = effective_rules(s, &rules.join("\n"));
+    items
+        .iter()
+        .map(|i| {
+            let mut it = classify(&i.path, i.key.clone(), i.dir, &parsed, s);
+            if let Some(g) = overrides.get(&it.path) {
+                it.group = g.clone();
+                it.reason = "本次指定".into();
+                it.score = 100
+            }
+            it
+        })
+        .collect()
+}
+impl App {
+    pub unsafe fn organizer(&mut self) {
+        if let Some(e) = &self.editor {
+            SetForegroundWindow(e.hw);
+            return;
+        }
+        let area = desktop::work(&rect_of(self.hub));
+        let scale = (GetDpiForSystem() as f32 / 96.)
+            .min((area.right - area.left) as f32 / 860.)
+            .min((area.bottom - area.top) as f32 / 590.);
+        let px = |n: i32| (n as f32 * scale) as i32;
+        let h = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            wide(ECLASS).as_ptr(),
+            wide("RustFrames    /    智能整理与预览").as_ptr(),
+            WS_CAPTION | WS_SYSMENU,
+            (area.left + area.right - px(850)) / 2,
+            (area.top + area.bottom - px(580)) / 2,
+            px(850),
+            px(580),
+            null_mut(),
+            null_mut(),
+            instance(),
+            null(),
+        );
+        let control = |id: usize, class: &str, label: &str, style: u32, x, y, w, hh| {
+            let c = CreateWindowExW(
+                0,
+                wide(class).as_ptr(),
+                wide(label).as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                px(x),
+                px(y),
+                px(w),
+                px(hh),
+                h,
+                id as _,
+                instance(),
+                null(),
+            );
+            SendMessageW(c, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as _, 1);
+            c
+        };
+        let button = |id, label, x, y, w| control(id, "BUTTON", label, WS_TABSTOP, x, y, w, 34);
+        let label = |text, x, y, w| control(0, "STATIC", text, 0, x, y, w, 24);
+        let entry = |id, x, y, w| {
+            control(
+                id,
+                "EDIT",
+                "",
+                WS_BORDER | ES_AUTOHSCROLL as u32 | WS_TABSTOP,
+                x,
+                y,
+                w,
+                28,
+            )
+        };
+        let list = |id, x, y, w, hh| {
+            control(
+                id,
+                "LISTBOX",
+                "",
+                WS_BORDER | WS_VSCROLL | WS_TABSTOP | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
+                x,
+                y,
+                w,
+                hh,
+            )
+        };
+        label("01   分类规则    ·    优先匹配上方规则", 18, 18, 370);
+        list(50, 18, 48, 370, 180);
+        button(61, "上移", 18, 237, 84);
+        button(62, "下移", 112, 237, 84);
+        button(63, "删除", 206, 237, 84);
+        button(64, "清空输入", 300, 237, 88);
+        label("条件类型", 18, 287, 115);
+        label("匹配值", 155, 287, 222);
+        let combo = control(
+            51,
+            "COMBOBOX",
+            "",
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            18,
+            311,
+            125,
+            200,
+        );
+        for key in [
+            "名称包含",
+            "扩展名",
+            "文件夹名称",
+            "程序目标",
+            "所在路径",
+            "组合表达式",
+        ] {
+            SendMessageW(combo, CB_ADDSTRING, 0, wide(key).as_ptr() as _);
+        }
+        SendMessageW(combo, CB_SETCURSEL, 0, 0);
+        let input = entry(52, 155, 311, 233);
+        label("目标分区", 18, 355, 370);
+        entry(53, 18, 379, 370);
+        button(65, "添加规则", 18, 418, 180);
+        button(66, "更新选中规则", 208, 418, 180);
+        label("02   预览    ·    文件名 / 分类 / 评分与依据", 412, 18, 404);
+        list(54, 412, 48, 400, 298);
+        label("修正选中项目的分类", 412, 355, 400);
+        entry(55, 412, 379, 400);
+        button(67, "指定分区", 412, 418, 191);
+        button(68, "撤销本次指定", 613, 418, 199);
+        label("仅修改虚拟分区。实际移动需另外开启。", 18, 490, 430);
+        button(2, "取消", 520, 483, 128);
+        button(1, "确认应用", 660, 483, 152);
+        self.draft = Draft {
+            rules: self
+                .s
+                .rules
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .collect(),
+            items: self.items.iter().filter(|i| !i.portal).cloned().collect(),
+            ..Default::default()
+        };
+        self.editor = Some(Editor {
+            hw: h,
+            edit: input,
+            index: 0,
+            path: PathBuf::new(),
+            kind: 39,
+        });
+        self.rule_event(0);
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+    }
+    pub unsafe fn rule_event(&mut self, id: usize) {
+        let Some(e) = self.editor.as_ref().filter(|e| e.kind == 39) else {
+            return;
+        };
+        let child = |i| GetDlgItem(e.hw, i);
+        let sel = |i| SendMessageW(child(i), LB_GETCURSEL, 0, 0) as usize;
+        let mut j = sel(50);
+        let row = sel(54);
+        let draft = &mut self.draft;
+        let keys = ["name:", "ext:", "dir:", "target:", "path:", ""];
+        match id {
+            50 => {
+                if let Some((k, v)) = draft.rules.get(j).and_then(|s| s.split_once("=>")) {
+                    let n = if k.contains('&') {
+                        5
+                    } else {
+                        keys.iter().position(|p| k.starts_with(p)).unwrap_or(5)
+                    };
+                    SendMessageW(child(51), CB_SETCURSEL, n, 0);
+                    set(child(52), k[keys[n].len()..].trim());
+                    set(child(53), v.trim())
+                }
+                return;
+            }
+            54 => {
+                if let Some(i) = draft.items.get(row) {
+                    set(child(55), &i.group)
+                }
+                return;
+            }
+            61 | 62 if j < draft.rules.len() => {
+                let pos = if id == 61 {
+                    j.saturating_sub(1)
+                } else {
+                    (j + 1).min(draft.rules.len() - 1)
+                };
+                draft.rules.swap(j, pos);
+                j = pos
+            }
+            63 if j < draft.rules.len() => {
+                draft.rules.remove(j);
+            }
+            64 => {
+                for i in [52, 53] {
+                    set(child(i), "")
+                }
+                return;
+            }
+            65 | 66 => {
+                let k = SendMessageW(child(51), CB_GETCURSEL, 0, 0) as usize;
+                let name = value(child(52));
+                let dest = value(child(53));
+                let text = format!("{}{} => {}", keys.get(k).unwrap_or(&""), name, dest);
+                if name.is_empty() || dest.is_empty() || parse_rules(&text).is_err() {
+                    message("请填写匹配条件和目标分区。");
+                    return;
+                }
+                if id == 65 {
+                    draft.rules.push(text);
+                    j = draft.rules.len() - 1
+                } else if let Some(r) = draft.rules.get_mut(j) {
+                    *r = text
+                } else {
+                    message("请先选择规则。");
+                    return;
+                }
+            }
+            67 | 68 => {
+                if let Some(i) = draft.items.get(row) {
+                    let group = value(child(55));
+                    if id == 68 {
+                        draft.overrides.remove(&i.path);
+                    } else if !group.is_empty() {
+                        draft.overrides.insert(i.path.clone(), group);
+                    }
+                }
+            }
+            _ => {}
+        }
+        draft.items = preview(&draft.items, &self.s, &draft.rules, &draft.overrides);
+        for (id, index, entries) in [
+            (50, j, draft.rules.clone()),
+            (
+                54,
+                row,
+                draft
+                    .items
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{}   →   {}    [{} · {}]",
+                            i.title, i.group, i.score, i.reason
+                        )
+                    })
+                    .collect(),
+            ),
+        ] {
+            let c = child(id);
+            SendMessageW(c, WM_SETREDRAW, 0, 0);
+            SendMessageW(c, LB_RESETCONTENT, 0, 0);
+            for text in entries {
+                SendMessageW(c, LB_ADDSTRING, 0, wide(text).as_ptr() as _);
+            }
+            SendMessageW(c, LB_SETCURSEL, index, 0);
+            SendMessageW(c, WM_SETREDRAW, 1, 0);
+            redraw(c)
+        }
+    }
+}
+#[test]
+fn dry_run() {
+    let s = Settings::default();
+    let list = [classify(
+        Path::new("项目.docx"),
+        String::new(),
+        false,
+        &[],
+        &s,
+    )];
+    let out = preview(&list, &s, &["ext:docx => 合同".into()], &Default::default());
+    assert_eq!(out[0].group, "合同");
+    assert_eq!(list[0].group, "文档")
+}

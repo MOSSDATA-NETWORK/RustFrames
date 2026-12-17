@@ -2,6 +2,7 @@ use super::*;
 use windows_sys::Win32::System::{Performance::*, Power::*, SystemInformation::*, Threading::*};
 #[derive(Default)]
 pub struct Pro {
+    pub widgets: widgets::Widgets,
     pub meter: String,
     query: isize,
     counters: [isize; 4],
@@ -150,11 +151,35 @@ impl App {
                 }
             }
         }
-        if !self.hidden
-            && self
-                .views
-                .iter()
-                .any(|v| !v.folded && self.s.layout.frames.get(v.index).is_some_and(|f| f.meter))
+        let mut mode = 0;
+        let _ = SHQueryUserNotificationState(&mut mode);
+        let pause = matches!(
+            mode,
+            QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_BUSY
+        ) || self.s.layout.quiet;
+        if !pause && !self.hidden && self.s.layout.frames.iter().any(|f| f.widget.is_some()) {
+            let changed = self
+                .pro
+                .widgets
+                .refresh(&self.s, &self.items, &self.pro.meter);
+            for v in &self.views {
+                if changed.contains(&v.index) {
+                    redraw(v.hw)
+                }
+            }
+        }
+        if !pause
+            && !self.hidden
+            && self.views.iter().any(|v| {
+                !v.folded
+                    && self.s.layout.frames.get(v.index).is_some_and(|f| {
+                        f.meter
+                            || f.widget
+                                .as_ref()
+                                .and_then(|k| self.pro.widgets.entries.get(k))
+                                .is_some_and(|p| p.template.contains("{system}"))
+                    })
+            })
         {
             self.pro.sample();
             for v in &self.views {
@@ -171,7 +196,7 @@ impl App {
                 } else {
                     0
                 };
-                alarms.push(f.note.clone().unwrap_or_default())
+                alarms.push(f.note.clone().unwrap_or_else(|| f.title.clone()))
             }
         }
         if !alarms.is_empty() {
@@ -196,6 +221,8 @@ impl App {
             6 if l >= 0 => {
                 if let Some(s) = self.s.profiles.values().nth(l as _).cloned() {
                     self.checkpoint();
+                    self.pro.previous = None;
+                    self.pro.active.clear();
                     self.s.layout = s;
                     self.changed()
                 }
@@ -233,4 +260,73 @@ pub unsafe fn command(h: HWND, args: &[String]) -> Result<i32, String> {
     } else {
         0
     })
+}
+
+pub fn alarm(text: &str) -> Result<(u64, u64), String> {
+    use windows_sys::Win32::System::Time::*;
+    let mut words = text.split_whitespace();
+    let first = words.next().ok_or("请填写提醒时间")?;
+    let when = if first.contains('-') {
+        let time = words.next().ok_or("请填写时分")?;
+        let parts = first
+            .split('-')
+            .chain(time.split(':'))
+            .map(str::parse::<u16>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "时间格式应为 YYYY-MM-DD HH:MM")?;
+        let [year, month, day, hour, minute] = parts[..] else {
+            return Err("时间格式应为 YYYY-MM-DD HH:MM".into());
+        };
+        let local = SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDay: day,
+            wHour: hour,
+            wMinute: minute,
+            wSecond: 0,
+            wMilliseconds: 0,
+            wDayOfWeek: 0,
+        };
+        let mut utc = local;
+        let mut file = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        if unsafe {
+            TzSpecificLocalTimeToSystemTime(null(), &local, &mut utc) == 0
+                || SystemTimeToFileTime(&utc, &mut file) == 0
+        } {
+            return Err("无效的本地日期或时间".into());
+        }
+        let seconds = ((file.dwHighDateTime as u64) << 32 | file.dwLowDateTime as u64) / 10_000_000;
+        let value = seconds.saturating_sub(11644473600);
+        if value <= now() {
+            return Err("时间已经过去".into());
+        }
+        value
+    } else {
+        let n = first.parse::<u32>().map_err(|_| "分钟数无效")?;
+        if n == 0 {
+            0
+        } else {
+            now() + n as u64 * 60
+        }
+    };
+    let repeat = words
+        .next()
+        .unwrap_or("0")
+        .parse::<u32>()
+        .map_err(|_| "间隔应为分钟数")? as u64
+        * 60;
+    if words.next().is_some() {
+        return Err("多余参数".into());
+    }
+    Ok((when, repeat))
+}
+#[test]
+fn schedule() {
+    assert!(alarm("2100-02-29 10:30").is_err());
+    assert_eq!(alarm("2099-12-01 12:00 30").unwrap().1, 1800);
+    assert_eq!(alarm("0 0").unwrap(), (0, 0));
+    assert!(alarm("15 0").unwrap().0 > now());
 }

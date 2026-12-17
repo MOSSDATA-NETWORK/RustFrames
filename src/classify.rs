@@ -17,6 +17,7 @@ pub struct Item {
     pub title: String,
     pub key: String,
     pub group: String,
+    pub score: u8,
     pub reason: String,
     pub dir: bool,
     pub portal: bool,
@@ -38,7 +39,20 @@ pub fn shortcut(p: &Path) -> String {
         let mut b = [0; 4096];
         let _ = link.GetPath(&mut a, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32);
         let _ = link.GetArguments(&mut b);
-        crate::evidence::enrich(&crate::decode(&a), &crate::decode(&b))
+        let mut key = crate::evidence::enrich(&crate::decode(&a), &crate::decode(&b));
+        if let Ok(store) = link.cast::<PropertiesSystem::IPropertyStore>() {
+            if let Ok(app) =
+                store.GetValue(&windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID)
+            {
+                if let Ok(appid) = windows::core::BSTR::try_from(&app) {
+                    if !appid.is_empty() {
+                        key.push(' ');
+                        key.push_str(&appid.to_string().to_lowercase())
+                    }
+                }
+            }
+        }
+        key
     }
 }
 fn url(p: &Path) -> String {
@@ -72,7 +86,7 @@ fn ext(p: &Path) -> String {
 const GAME:&str="幻兽帕鲁|palworld|三角洲行动|三角洲|delta force|deltaforce|逆战|nzgame|穿越火线|crossfire|英雄联盟|league of legends|地下城与勇士|dnf.exe|qq飞车|永劫无间|naraka|梦幻西游|第五人格|燕云十六声|原神|genshin|yuanshen|崩坏|starrail|绝区零|zenlesszonezero|鸣潮|wuthering waves|幻塔|明日方舟|黑神话|black myth|b1-win64-shipping|cs2|counter-strike|dota 2|dota2|pubg|绝地求生|gta5|gta v|grand theft auto|荒野大镖客|red dead redemption|赛博朋克|cyberpunk|艾尔登法环|elden ring|eldenring|泰拉瑞亚|terraria|星露谷|stardew|空洞骑士|hollow knight|minecraft|我的世界|饥荒|don't starve|方舟生存|魔兽世界|暗黑破坏神|守望先锋|overwatch|valorant|无畏契约|apex legends|fortnite|堡垒之夜|战地|battlefield|使命召唤|call of duty|怪物猎人|monster hunter|暗区突围|剑网3|王者荣耀|坦克世界|world of tanks|warframe|星际战甲|forza horizon|极限竞速|文明vi|双人成行|it takes two|巫师3|witcher3|鬼泣|生化危机|resident evil|博德之门|baldur's gate";
 const APPS:&[(&str,&str)]=&[
  ("游戏工具","加速器|uu accelerator|uu.exe|雷神网游|wemod|cheat engine|游戏修改器|雷电模拟器|mumu模拟器|pcsx2|rpcs3"),
- ("办公","winword|word.exe|microsoft word|excel|powerpnt|powerpoint|outlook|onenote|wps|et.exe |wpp.exe|kingsoft\\office|acrobat|acrord32|foxit|福昕|libreoffice|soffice|onlyoffice|xmind|visio|金山文档|腾讯文档|notion|石墨文档|钉钉|dingtalk|飞书|feishu|腾讯会议|企业微信|teams.exe|zoom.exe"),
+ ("办公","winword|word.exe|microsoft word|excel|powerpnt|powerpoint|outlook|onenote|wps|\\et.exe |wpp.exe|kingsoft\\office|acrobat|acrord32|foxit|福昕|libreoffice|soffice|onlyoffice|xmind|visio|金山文档|腾讯文档|notion|石墨文档|钉钉|dingtalk|飞书|feishu|腾讯会议|企业微信|teams.exe|zoom.exe"),
  ("通讯","wechat|weixin|微信|qq.exe|腾讯qq|discord|telegram|slack|钉钉|飞书"),
  ("浏览器","chrome|msedge|microsoft edge|firefox|brave|vivaldi|opera|浏览器"),
  ("开发工具","code.exe|visual studio|vscode|idea64|intellij|pycharm|webstorm|jetbrains|android studio|git bash|git gui|github desktop|docker|cursor.exe|postman|rustrover|sublime|navicat|terminal|powershell"),
@@ -101,6 +115,24 @@ fn builtin(name: &str, target: &str, ext: &str, dir: bool) -> &'static str {
     if has(&all,"unins|卸载|uninstall|crashreport|crashpad|anticheat|anti-cheat|反作弊|updater.exe|辅助更新"){return "待整理"}
     if has(&all, "安装程序|setup.exe|installer.exe") {
         return "安装包";
+    }
+    if matches!(
+        name,
+        "word"
+            | "wps office"
+            | "office"
+            | "office 365"
+            | "microsoft 365"
+            | "access"
+            | "publisher"
+            | "teams"
+            | "wps 表格"
+            | "onenote"
+            | "钉钉"
+            | "飞书"
+            | "wps 文字"
+    ) {
+        return "办公";
     }
     if has(&all, APPS[0].1) {
         return "游戏工具";
@@ -176,7 +208,8 @@ pub fn classify(
     .into_owned();
     let name = title.to_lowercase();
     let mut group = builtin(&name, &key, &e, dir).to_owned();
-    let mut reason = "内置分类";
+    let (ranked, mut score, mut reason) = crate::catalog::score(&name, &key, &group, dir, &e);
+    group = ranked;
     if cfg!(feature = "pro")
         && dir
         && !s
@@ -220,8 +253,12 @@ pub fn classify(
         group = g.clone();
         reason = "手动"
     }
+    if matches!(reason, "规则" | "手动" | "记忆") {
+        score = 100;
+    }
     Item {
         path: p.into(),
+        score,
         title,
         key,
         group,
@@ -250,8 +287,16 @@ pub type Cache = HashMap<PathBuf, (u64, String)>;
 pub fn scan(s: &Settings, cache: &mut Cache) -> Vec<Item> {
     scan_paths(s, cache, roots(s))
 }
-fn scan_paths(s: &Settings, cache: &mut Cache, dirs: Vec<PathBuf>) -> Vec<Item> {
-    let mut rules = parse_rules(&s.rules).unwrap_or_default();
+pub fn effective_rules(s: &Settings, raw: &str) -> Vec<(String, String)> {
+    let mut rules = parse_rules(raw).unwrap_or_default();
+    let _ = s;
+
+    #[cfg(feature = "pro")]
+    for (key, p) in crate::widgets::plugins(&home().join("plugins")) {
+        if !s.disabled_plugins.contains(&key) {
+            rules.extend(parse_rules(&p.rules).unwrap_or_default())
+        }
+    }
     if cfg!(feature = "pro") {
         let mut plugins = files(&home().join("plugins"));
         plugins.sort();
@@ -260,12 +305,29 @@ fn scan_paths(s: &Settings, cache: &mut Cache, dirs: Vec<PathBuf>) -> Vec<Item> 
             .filter(|p| p.extension().is_some_and(|s| s == "rules"))
             .take(32)
         {
+            if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() < 65536) {
+                continue;
+            }
             if let Ok(content) = fs::read_to_string(p) {
                 rules.extend(parse_rules(&content).unwrap_or_default())
             }
         }
     }
-    let installs = crate::evidence::game_dirs();
+
+    rules
+}
+fn scan_paths(s: &Settings, cache: &mut Cache, dirs: Vec<PathBuf>) -> Vec<Item> {
+    let rules = effective_rules(s, &s.rules);
+    static LIBS: std::sync::Mutex<Option<(u64, Vec<String>)>> = std::sync::Mutex::new(None);
+    let mut libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+    if libs
+        .as_ref()
+        .is_none_or(|(ts, _)| now().saturating_sub(*ts) > 300)
+    {
+        *libs = Some((now(), crate::catalog::discover()))
+    }
+    let installs = libs.as_ref().unwrap().1.clone();
+    drop(libs);
     let mut items = vec![];
     let mut seen = HashSet::new();
     let own_dir = home();

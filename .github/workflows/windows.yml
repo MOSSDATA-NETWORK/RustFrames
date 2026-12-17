@@ -30,9 +30,12 @@ jobs:
           Copy-Item target/release/rustframes.exe "package/$name.exe"
           Copy-Item LICENSE,README.md,TESTING.md -Destination package
           Copy-Item licenses package -Recurse
-          $process = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
-          if (!$process.WaitForExit(30000)) { throw 'Window test timed out' }
-          if ($process.ExitCode -ne 0) { throw "Rendering failed ($($process.ExitCode))" }
+          foreach ($scenario in '--smoke-test','--exercise','--stress-test') {
+            $process = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList $scenario -WindowStyle Hidden -PassThru
+            if (!$process.WaitForExit(120000)) { throw "$scenario timed out" }
+            if ($process.ExitCode -ne 0) { throw "$scenario failed ($($process.ExitCode))" }
+          }
+          Get-Content "package/$name.stress.json"
           Get-FileHash "package/$name.exe"
       - uses: actions/upload-artifact@v4
         with:

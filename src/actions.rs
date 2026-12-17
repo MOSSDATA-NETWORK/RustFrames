@@ -1,6 +1,6 @@
 use super::*;
 use windows_sys::Win32::System::Registry::*;
-unsafe fn add(m: HMENU, id: usize, label: &str, on: bool) {
+pub(super) unsafe fn add(m: HMENU, id: usize, label: &str, on: bool) {
     AppendMenuW(
         m,
         MF_STRING | if on { MF_CHECKED } else { 0 },
@@ -8,7 +8,7 @@ unsafe fn add(m: HMENU, id: usize, label: &str, on: bool) {
         wide(label.replace('&', "&&")).as_ptr(),
     );
 }
-unsafe fn sub(m: HMENU, label: &str) -> HMENU {
+pub(super) unsafe fn sub(m: HMENU, label: &str) -> HMENU {
     let h = CreatePopupMenu();
     AppendMenuW(m, MF_POPUP, h as _, wide(label).as_ptr());
     h
@@ -134,6 +134,9 @@ impl App {
                 add(local, 24, "编辑便签", false);
                 add(local, 29, "倒计时与重复提醒…", false);
             }
+            if f.widget.is_some() && cfg!(feature = "pro") {
+                add(local, 29, "倒计时与重复提醒…", false);
+            }
             add(local, 12, "跟随全局主题", f.theme.is_none());
             for (i, t) in THEMES.iter().enumerate() {
                 add(local, 110 + i, t, f.theme == Some(i))
@@ -147,10 +150,27 @@ impl App {
         }
         sep(themes);
         add(themes, 27, "尺寸、透明度和圆角…", false);
+        add(themes, 357, "图标圆角底板", l.tile);
         add(themes, 301, "显示图标名称", l.captions);
         add(themes, 302, "移出自动折叠", l.auto_hide);
         add(themes, 303, "网格吸附", l.snap);
-        add(themes, 304, "淡入动画", l.animate);
+        let motion = sub(themes, "过渡动画");
+        for (k, label) in ["关闭", "渐显", "滑入", "缩放", "回弹"].iter().enumerate() {
+            add(
+                motion,
+                350 + k,
+                label,
+                k == if l.animate {
+                    l.motion.max(1) as usize
+                } else {
+                    0
+                },
+            );
+        }
+        add(themes, 355, "低功耗模式", l.quiet);
+        add(themes, 33, "液态玻璃折射强度…", false);
+        add(themes, 34, "导入主题文件…", false);
+        add(themes, 356, "导出当前主题", false);
         add(themes, 305, "置于桌面底层", l.pin_desktop);
         add(themes, 306, "保存自定义主题", false);
         add(themes, 307, "套用自定义主题", false);
@@ -175,12 +195,16 @@ impl App {
         add(groups, 309, "恢复全部隐藏分区", false);
         let org = sub(main, "智能整理");
         add(org, 310, "自动监听桌面和映射目录", self.s.watch);
+        add(org, 39, "规则编辑与确认…", false);
+        add(org, 32, "自动移动设置…", !self.s.move_to.is_empty());
         add(org, 21, "编辑分类规则…", false);
         add(org, 28, "预览分类清单…", false);
         add(org, 311, "撤销实际移动…", false);
         add(org, 312, "清空手动分类和记忆…", false);
         if cfg!(feature = "pro") {
             let pro = sub(main, "Pro 工作空间");
+            #[cfg(feature = "pro")]
+            self.widget_menu(pro);
             add(pro, 30, "保存当前布局…", false);
             for (k, p) in self.s.profiles.keys().enumerate().take(1000) {
                 add(pro, 3000 + k, p, false)
@@ -193,10 +217,18 @@ impl App {
             add(pro, 316, "打开规则插件目录", false);
         }
         let settings = sub(main, "设置与恢复");
+        add(
+            settings,
+            330,
+            "运行时隐藏 Windows 桌面图标",
+            self.s.hide_icons,
+        );
+        add(themes, 331, "分区对齐辅助线", l.guides);
         add(settings, 317, "登录后启动", startup(None));
         add(settings, 318, "打开配置目录", false);
         add(settings, 319, "备份配置", false);
         add(settings, 320, "恢复手动备份…", false);
+        add(settings, 35, "导入 DesktopFramesPlus 布局…", false);
         add(settings, 38, "导入 DesktopFramesPlus 规则…", false);
         let mut backups = files(&home());
         backups.sort();
@@ -236,6 +268,11 @@ impl App {
         DestroyMenu(main);
         post(self.hub, WM_NULL, 0, 0);
         match id {
+            #[cfg(feature = "pro")]
+            5000..=5200 => {
+                self.widget_action(id);
+                return;
+            }
             0 => return,
             1 | 2 => {
                 if let Some(i) = item.and_then(|n| self.items.get(n)) {
@@ -260,7 +297,18 @@ impl App {
                 self.request();
                 return;
             }
-            20..=30 | 37 | 38 => {
+            39 => {
+                self.organizer();
+                return;
+            }
+            356 => {
+                match appearance::Theme::from(l).export() {
+                    Ok(dir) => open(dir),
+                    Err(err) => message(&err.to_string()),
+                }
+                return;
+            }
+            20..=30 | 32..=35 | 37 | 38 => {
                 self.edit(
                     id as _,
                     if id == 24 && !f.is_some_and(|a| a.note.is_some()) {
@@ -282,7 +330,23 @@ impl App {
             316 => {
                 let p = home().join("plugins");
                 let _ = fs::create_dir_all(&p);
+                if !p.join("sample.widget.json.example").exists() {
+                    let _ = fs::write(
+                        p.join("sample.widget.json.example"),
+                        include_str!("sample.widget.json"),
+                    );
+                }
                 open(p);
+                return;
+            }
+            330 => {
+                let on = !self.s.hide_icons;
+                if let Err(e) = shell::icons(on) {
+                    message(&e)
+                } else {
+                    self.s.hide_icons = on;
+                    self.save()
+                }
                 return;
             }
             317 => {
@@ -313,7 +377,15 @@ impl App {
                     match load(&p) {
                         Ok(s) => {
                             self.checkpoint();
-                            self.s = s;
+                            let mut restored = s;
+                            restored.move_to.clear();
+                            restored.hide_icons = self.s.hide_icons;
+                            self.s = restored;
+                            #[cfg(feature = "pro")]
+                            {
+                                self.pro.active.clear();
+                                self.pro.previous = None
+                            }
                             self.changed()
                         }
                         Err(e) => message(&e.to_string()),
@@ -322,7 +394,7 @@ impl App {
                 return;
             }
             321 => {
-                message(&format!("{NAME} {}\n\n基于 limbo666/DesktopFramesPlus 二次开发和 Rust 移植\nMIT · MOSSDATA-NETWORK\n\n拖动标题移动，拖边缩放，双击打开。右键管理，滚轮翻页。\n自动整理仅改变分区显示。",env!("CARGO_PKG_VERSION")));
+                message(&format!("{NAME} {}\n\n基于 limbo666/DesktopFramesPlus 二次开发和 Rust 移植\nMIT · MOSSDATA-NETWORK\n\n拖动标题移动，拖边缩放，双击打开。右键管理，滚轮翻页。\n默认仅虚拟归类；实际移动由单独设置控制。",env!("CARGO_PKG_VERSION")));
                 return;
             }
             322 => {
@@ -406,23 +478,25 @@ impl App {
                 }
             }
             110..=114 => l.frames[idx].theme = Some(id - 110),
+            331 => l.guides ^= true,
+            357 => l.tile ^= true,
             301 => l.captions ^= true,
             302 => l.auto_hide ^= true,
             303 => l.snap ^= true,
-            304 => l.animate ^= true,
+            350..=354 => {
+                l.motion = (id - 350) as u8;
+                l.animate = id > 350
+            }
+            355 => l.quiet ^= true,
             305 => l.pin_desktop ^= true,
-            306 => self.s.startup_theme = Some(l.clone()),
+            306 => {
+                let mut t = Layout::default();
+                let _ = appearance::Theme::from(l).apply(&mut t);
+                self.s.startup_theme = Some(t)
+            }
             307 => {
                 if let Some(p) = &self.s.startup_theme {
-                    l.theme = p.theme;
-                    l.icon = p.icon;
-                    l.alpha = p.alpha;
-                    l.gap = p.gap;
-                    l.radius = p.radius;
-                    l.font = p.font;
-                    l.captions = p.captions;
-                    l.auto_hide = p.auto_hide;
-                    l.animate = p.animate;
+                    let _ = appearance::Theme::from(p).apply(l);
                 }
             }
             308 => {
@@ -453,6 +527,11 @@ impl App {
             2000..=2999 => l.frames[id - 2000].hidden ^= true,
             3000..=3999 => {
                 if let Some(profile) = self.s.profiles.values().nth(id - 3000) {
+                    #[cfg(feature = "pro")]
+                    {
+                        self.pro.active.clear();
+                        self.pro.previous = None;
+                    }
                     *l = profile.clone()
                 }
             }
@@ -530,8 +609,23 @@ impl App {
                     .join("\r\n"),
             ),
             29 => (
-                "几分钟后提醒、重复间隔（分钟）。例：15 0 是一次提醒，0 0 取消。",
+                "分钟或 YYYY-MM-DD HH:MM，后接重复间隔分钟。0 0 取消。",
                 "15 0".into(),
+            ),
+            33 => ("折射强度 0–20，0 关闭壁纸采样。", l.blur.to_string()),
+            34 => ("输入导出的 .theme.json 文件路径", String::new()),
+            32 => (
+                "仅移动新建的个人桌面项目。每行 分区名称 => 同盘目标目录。清空关闭。",
+                self.s
+                    .move_to
+                    .iter()
+                    .map(|(k, p)| format!("{k} => {}", p.display()))
+                    .collect::<Vec<_>>()
+                    .join("\r\n"),
+            ),
+            35 => (
+                "输入 frames.json 或 fences.json 文件路径，将先统计可导入项。",
+                String::new(),
             ),
             30 => ("输入布局名称，同名会更新。", String::new()),
             37 => (
@@ -544,7 +638,7 @@ impl App {
             ),
             _ => return,
         };
-        let multi = matches!(kind, 21 | 24 | 28 | 37);
+        let multi = matches!(kind, 32 | 21 | 24 | 28 | 37);
         let area = super::desktop::work(&rect_of(self.hub));
         let ww = 620;
         let hh = if multi { 440 } else { 202 };
@@ -612,8 +706,14 @@ impl App {
         SetFocus(edit);
         SendMessageW(edit, 0xb1, 0, -1);
     }
-    pub unsafe fn editor_event(&self, m: u32, w: usize) -> Option<isize> {
+    pub unsafe fn editor_event(&mut self, m: u32, w: usize) -> Option<isize> {
         match m {
+            WM_COMMAND
+                if self.editor.as_ref().is_some_and(|e| e.kind == 39)
+                    && matches!(w & 65535, 50 | 54 | 61..=68) =>
+            {
+                self.rule_event(w & 65535)
+            }
             WM_COMMAND
                 if self.editor.as_ref().is_some_and(|e| e.kind == 0) && (w & 65535) >= 10 =>
             {
@@ -629,6 +729,17 @@ impl App {
     }
     pub unsafe fn finish(&mut self, ok: bool) {
         let Some(e) = self.editor.take() else { return };
+        if e.kind == 39 {
+            DestroyWindow(e.hw);
+            let draft = std::mem::take(&mut self.draft);
+            if ok {
+                self.checkpoint();
+                self.s.rules = draft.rules.join("\n");
+                self.s.layout.manual.extend(draft.overrides);
+                self.changed()
+            }
+            return;
+        }
         let mut buf = vec![0; GetWindowTextLengthW(e.edit) as usize + 1];
         GetWindowTextW(e.edit, buf.as_mut_ptr(), buf.len() as _);
         let value = decode(&buf);
@@ -709,13 +820,35 @@ impl App {
     }
     fn apply_edit(&mut self, kind: u32, j: usize, s: &str) -> Result<(), String> {
         let l = &mut self.s.layout;
-        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37) {
+        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37 | 32) {
             return Err("请输入内容".into());
         }
         match kind {
             20 => {
                 l.ensure(s);
                 self.s.ignored.retain(|n| n != s);
+            }
+            33 => l.blur = s.parse::<u8>().map_err(|_| "请输入 0 到 20")?.min(20),
+            34 => appearance::Theme::load(s, l)?,
+            32 => {
+                let desktop = known(16).ok_or("桌面不可用")?;
+                let mut routes = std::collections::BTreeMap::new();
+                for line in s.lines().filter(|l| !l.trim().is_empty()) {
+                    let (group, dir) = line
+                        .split_once("=>")
+                        .ok_or("每行使用 分区名称 => 绝对路径")?;
+                    let dest = PathBuf::from(dir.trim().trim_matches('"'));
+                    moves::valid_target(&desktop, &dest).map_err(|e| e.to_string())?;
+                    if group.trim().is_empty() {
+                        return Err("分类不能为空".into());
+                    }
+                    routes.insert(group.trim().to_owned(), dest);
+                }
+                if !routes.is_empty()&&!yes("开启自动移动后，匹配的新资料会从个人桌面移动到指定目录。程序、链接和占用中的项目将跳过。请确认已备份，并避免长时间暂停的复制操作。继续？"){return Err("未更改自动移动设置".into())}
+                self.s.move_to = routes;
+                if !self.s.move_to.is_empty() {
+                    self.s.watch = true
+                }
             }
             21 => {
                 parse_rules(s)?;
@@ -777,26 +910,38 @@ impl App {
                 l.normalize()
             }
             29 => {
-                let mut parts = s.split_whitespace();
-                let n = parts
-                    .next()
-                    .unwrap_or("")
-                    .parse::<u32>()
-                    .map_err(|_| "请输入分钟数")? as u64;
-                l.frames[j].alarm = if n > 0 { now() + n * 60 } else { 0 };
-                l.frames[j].repeat = parts
-                    .next()
-                    .unwrap_or("0")
-                    .parse::<u32>()
-                    .map_err(|_| "间隔无效")? as u64
-                    * 60
+                #[cfg(feature = "pro")]
+                {
+                    let (a, r) = pro::alarm(s)?;
+                    l.frames[j].alarm = a;
+                    l.frames[j].repeat = r;
+                }
             }
             30 => {
                 self.s.profiles.insert(s.into(), l.clone());
             }
             37 => {
                 parse_rules(s)?;
+                #[cfg(feature = "pro")]
+                {
+                    for (_, profile) in parse_rules(s)? {
+                        if !self.s.profiles.contains_key(&profile) {
+                            return Err(format!("工作空间不存在：{profile}"));
+                        }
+                    }
+                    if s.is_empty() {
+                        if let Some(previous) = self.pro.previous.take() {
+                            *l = previous
+                        }
+                        self.pro.active.clear()
+                    }
+                }
                 self.s.auto_profiles = s.into()
+            }
+            35 => {
+                let (layout, skipped) = crate::import::read(Path::new(s.trim_matches('"')), l)?;
+                if !yes(&format!("导入 {} 个分区和 {} 个本地引用，跳过 {skipped} 个不可用或不支持的项目。将替换当前布局，可撤销。继续？",layout.frames.len(),layout.extra.len())){return Err("未导入布局".into())}
+                *l = layout;
             }
             38 => self.s.rules = import_rules(Path::new(s.trim_matches('"')))?,
             _ => {}
@@ -993,6 +1138,7 @@ impl App {
                 ShowWindow(hw, SW_SHOW);
                 SetForegroundWindow(hw);
             }
+            21 | 28 => self.organizer(),
             19..=30 | 37 => self.edit(id as _, usize::MAX, None),
             42 => {
                 self.request();

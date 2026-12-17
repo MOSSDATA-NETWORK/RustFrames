@@ -1,7 +1,7 @@
 //! Read local installation hints without starting the target.
 use super::*;
 use windows_sys::Win32::Storage::FileSystem::*;
-fn local_path(p: &Path) -> bool {
+pub fn local_path(p: &Path) -> bool {
     const DRIVE_FIXED: u32 = 3;
     let s = p.as_os_str().to_string_lossy();
     s.as_bytes().get(1) == Some(&b':')

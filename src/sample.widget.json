@@ -1,0 +1,7 @@
+{
+  "title": "工作台",
+  "template": "{date}  {weekday}  {time}\n桌面共 {items} 个项目\n文件夹 {folders}   游戏 {games}",
+  "rules": "ext:drawio => 流程图",
+  "every_seconds": 1,
+  "color": 1982059
+}

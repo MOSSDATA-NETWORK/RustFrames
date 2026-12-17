@@ -1,6 +1,11 @@
 #![windows_subsystem = "windows"]
+mod catalog;
 mod classify;
+mod exercise;
+mod import;
 mod model;
+mod organizer;
+use organizer::Draft;
 mod render;
 use classify::*;
 use model::*;
@@ -38,14 +43,21 @@ fn known(id: i32) -> Option<PathBuf> {
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use windows_sys::Win32::UI::Accessibility::*;
 mod actions;
+mod appearance;
 mod desktop;
 #[cfg(feature = "pro")]
+mod markdown;
+#[cfg(feature = "pro")]
 mod pro;
+mod shell;
+#[cfg(feature = "pro")]
+mod widgets;
 const NAME: &str = if cfg!(feature = "pro") {
     "RustFrames Pro"
 } else {
     "RustFrames Lite"
 };
+const RETRY_WATCH: u32 = WM_APP + 20;
 const READY: u32 = WM_APP + 1;
 const DIRTY: u32 = WM_APP + 2;
 const TRAY: u32 = WM_APP + 3;
@@ -177,6 +189,7 @@ fn grid(h: HWND, l: &Layout) -> Grid {
 }
 #[derive(Default)]
 struct View {
+    transition: Option<appearance::Transition>,
     hw: HWND,
     index: usize,
     canvas: Option<Canvas>,
@@ -193,6 +206,12 @@ struct Editor {
     path: PathBuf,
 }
 struct App {
+    stress: exercise::Stress,
+    step: usize,
+    exercise: bool,
+    topology: String,
+    guides: [HWND; 2],
+    draft: Draft,
     page: usize,
     pages: usize,
     hub: HWND,
@@ -203,7 +222,7 @@ struct App {
     undo: Vec<Settings>,
     watcher: Option<RecommendedWatcher>,
     tx: mpsc::Sender<(usize, Settings)>,
-    rx: mpsc::Receiver<(usize, Vec<Item>)>,
+    rx: mpsc::Receiver<(usize, Vec<Item>, Vec<moves::Candidate>, bool)>,
     generation: usize,
     drag: Option<(usize, usize, POINT)>,
     editor: Option<Editor>,
@@ -245,6 +264,14 @@ impl App {
         }
     }
     fn changed(&mut self) {
+        if !self.smoke {
+            unsafe {
+                if let Err(e) = shell::icons(self.s.hide_icons) {
+                    self.s.hide_icons = false;
+                    message(&e)
+                }
+            }
+        }
         self.page = 0;
         #[cfg(feature = "pro")]
         if !self.pro.active.is_empty() {
@@ -258,6 +285,9 @@ impl App {
         post(self.hub, REBUILD, 0, 0)
     }
     fn request(&mut self) {
+        if self.smoke {
+            return;
+        }
         self.generation += 1;
         let _ = self.tx.send((self.generation, self.s.clone()));
     }
@@ -279,7 +309,9 @@ impl App {
             .into_iter()
             .chain(self.s.layout.frames.iter().filter_map(|f| f.portal.clone()))
         {
-            let _ = watch.watch(&p, RecursiveMode::NonRecursive);
+            if watch.watch(&p, RecursiveMode::NonRecursive).is_err() && p.is_dir() {
+                post(self.hub, RETRY_WATCH, 0, 0);
+            }
         }
         self.watcher = Some(watch)
     }
@@ -360,6 +392,10 @@ impl App {
     }
     unsafe fn shutdown(&mut self) {
         self.shutdown = true;
+        self.clear_guides();
+        if !self.smoke {
+            let _ = shell::icons(false);
+        }
         self.save();
         self.tray(NIM_DELETE);
         for n in 1..=2 {
@@ -379,10 +415,28 @@ impl App {
     }
     unsafe fn hub_event(&mut self, m: u32, w: usize, l: isize) -> Option<isize> {
         match m {
+            RETRY_WATCH => {
+                SetTimer(self.hub, 29, 30000, None);
+            }
+            WM_TIMER if w == 29 => {
+                KillTimer(self.hub, 29);
+                self.watch();
+                self.request()
+            }
             READY => {
-                while let Ok((g, items)) = self.rx.try_recv() {
+                while let Ok((g, items, proposed, pending)) = self.rx.try_recv() {
                     if g == self.generation {
-                        self.accept(items)
+                        self.accept(items);
+                        if pending {
+                            SetTimer(self.hub, 26, 5200, None);
+                        }
+                        if let Some(dir) = known(16) {
+                            for c in proposed {
+                                if let Err(err) = moves::auto_commit(c, &dir, &home()) {
+                                    message(&format!("自动移动已跳过：{err}"))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -426,18 +480,32 @@ impl App {
                 self.request();
                 post(self.hub, REBUILD, 0, 0);
             }
+            WM_TIMER if w == 26 => {
+                KillTimer(self.hub, 26);
+                self.request()
+            }
             WM_TIMER if w == 20 => {
                 KillTimer(self.hub, 20);
                 self.request();
             }
             WM_TIMER if w == 21 => {
                 KillTimer(self.hub, 21);
+                let to = shell::topology();
+                shell::switch(&mut self.s, &self.topology, &to);
+                self.s.last_display = to.clone();
+                self.topology = to;
+                self.save();
+                if !self.smoke && self.s.hide_icons {
+                    let _ = shell::icons(true);
+                }
                 self.rebuild();
             }
             WM_TIMER if w == 22 => {
                 #[cfg(feature = "pro")]
                 self.tick();
             }
+            WM_TIMER if w == 28 => self.stress_step(),
+            WM_TIMER if w == 27 => self.exercise(),
             WM_TIMER if w == 24 => self.shutdown(),
             WM_TIMER if w == 23 => {
                 if self.painted < 3 || self.views.len() != 3 {
@@ -475,12 +543,16 @@ impl App {
             TRAY if l as u32 == WM_LBUTTONDBLCLK => self.toggle(),
             WM_HOTKEY if w == 1 => self.toggle(),
             WM_HOTKEY if w == 2 => self.search(),
+            WM_SETTINGCHANGE if w == SPI_SETDESKWALLPAPER as usize => {
+                self.g.wall = None;
+                post(self.hub, REBUILD, 0, 0)
+            }
             WM_DISPLAYCHANGE => {
                 SetTimer(self.hub, 21, 600, None);
             }
             WM_ENDSESSION if w != 0 => self.shutdown(),
             WM_CLOSE => self.shutdown(),
-            _ if m == self.taskbar => {
+            _ if !self.smoke && m == self.taskbar => {
                 self.tray(NIM_ADD);
                 SetTimer(self.hub, 21, 1000, None);
             }
@@ -516,8 +588,34 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize 
 }
 unsafe fn start() -> Result<i32, String> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "--check-shell") {
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
+        let status = if shell::topology().is_empty() {
+            3
+        } else if shell::desktop_view()
+            .and_then(|v| v.GetCurrentFolderFlags())
+            .is_err()
+        {
+            4
+        } else if shell::anchor() == HWND_BOTTOM {
+            5
+        } else {
+            0
+        };
+        CoUninitialize();
+        return Ok(status);
+    }
+    if args.get(1).is_some_and(|a| a == "--icon-guard") {
+        return Ok(args
+            .get(2)
+            .and_then(|p| p.parse().ok())
+            .map_or(2, |pid| shell::guard_wait(pid)));
+    }
+    let long = args.get(1).is_some_and(|s| s == "--soak-test");
+    let stress = long || args.get(1).is_some_and(|s| s == "--stress-test");
     let benchmark = args.get(1).is_some_and(|s| s == "--benchmark");
-    let smoke = benchmark || args.get(1).is_some_and(|s| s == "--smoke-test");
+    let exercise = args.get(1).is_some_and(|s| s == "--exercise");
+    let smoke = stress || benchmark || exercise || args.get(1).is_some_and(|s| s == "--smoke-test");
     if !smoke {
         let other = FindWindowW(wide(MCLASS).as_ptr(), title().as_ptr());
         #[cfg(feature = "pro")]
@@ -532,11 +630,17 @@ unsafe fn start() -> Result<i32, String> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
     let path = home().join("settings.json");
-    let s = if !smoke && path.exists() {
+    let mut s = if !smoke && path.exists() {
         load(&path).map_err(|e| format!("配置读取失败，原文件已保留\n{e}"))?
     } else {
         Settings::default()
     };
+    let topology = shell::topology();
+    let last = s.last_display.clone();
+    if !last.is_empty() && last != topology {
+        shell::switch(&mut s, &last, &topology)
+    }
+    s.last_display = topology.clone();
     for cls in [MCLASS, FCLASS, ECLASS] {
         let name = wide(cls);
         let wc = WNDCLASSW {
@@ -559,7 +663,7 @@ unsafe fn start() -> Result<i32, String> {
     let hub = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         wide(MCLASS).as_ptr(),
-        title().as_ptr(),
+        wide(if smoke { "RustFrames QA" } else { NAME }).as_ptr(),
         WS_POPUP,
         0,
         0,
@@ -579,12 +683,16 @@ unsafe fn start() -> Result<i32, String> {
     std::thread::spawn(move || {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
         let mut cache = Cache::new();
+        let mut auto = moves::Auto::default();
         while let Ok(mut job) = requests.recv() {
             while let Ok(newer) = requests.try_recv() {
                 job = newer
             }
             let items = scan(&job.1, &mut cache);
-            if answers.send((job.0, items)).is_err() {
+            let (proposed, pending) = known(16)
+                .map(|p| auto.observe(&p, &job.1, &items, now()))
+                .unwrap_or_default();
+            if answers.send((job.0, items, proposed, pending)).is_err() {
                 break;
             }
             post(id as _, READY, 0, 0)
@@ -592,6 +700,16 @@ unsafe fn start() -> Result<i32, String> {
         CoUninitialize()
     });
     let mut a = App {
+        stress: exercise::Stress {
+            long,
+            since: stress.then(std::time::Instant::now),
+            ..Default::default()
+        },
+        step: 0,
+        exercise,
+        topology,
+        guides: [null_mut(); 2],
+        draft: Draft::default(),
         page: 0,
         pages: 1,
         hub,
@@ -620,21 +738,27 @@ unsafe fn start() -> Result<i32, String> {
     if !smoke {
         a.tray(NIM_ADD);
         a.save();
+        if let Err(e) = shell::icons(a.s.hide_icons) {
+            message(&format!("图标管理失败：{e}"))
+        }
         a.watch();
         a.request();
         RegisterHotKey(hub, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'F' as _);
         RegisterHotKey(hub, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'S' as _);
         #[cfg(feature = "pro")]
-        SetTimer(hub, 22, 2000, None);
+        {
+            a.pro.widgets.reload();
+            SetTimer(hub, 22, 1000, None);
+        }
     } else {
         a.s.layout.theme = if benchmark { 1 } else { 0 };
         let mut groups = DEFAULTS.to_vec();
-        if benchmark {
+        if stress || benchmark {
             groups.extend(["工具", "资料"]);
         }
         for group in groups {
             a.s.layout.ensure(group);
-            for i in 0..if benchmark { 20 } else { 1 } {
+            for i in 0..if stress || benchmark { 20 } else { 1 } {
                 a.items.push(Item {
                     title: format!("示例 {i}"),
                     group: group.into(),
@@ -643,7 +767,12 @@ unsafe fn start() -> Result<i32, String> {
                 });
             }
         }
-        if benchmark {
+        if stress {
+            a.hidden = true;
+            SetTimer(hub, 28, 30, None);
+        } else if exercise {
+            SetTimer(hub, 27, 800, None);
+        } else if benchmark {
             SetTimer(hub, 24, 18000, None);
         } else {
             SetTimer(hub, 23, 1200, None);
@@ -675,7 +804,7 @@ unsafe fn start() -> Result<i32, String> {
             if let Some((edit, kind)) = editor {
                 if edit == msg.hwnd
                     && (msg.wParam == 27
-                        || !matches!(kind, 21 | 24 | 28 | 37 | 38)
+                        || !matches!(kind, 21 | 24 | 28 | 37 | 39 | 32)
                         || GetKeyState(VK_CONTROL as i32) < 0)
                 {
                     post(hub, EDIT_DONE, (msg.wParam == 13) as _, 0);

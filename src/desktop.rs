@@ -50,6 +50,8 @@ unsafe fn shape(h: HWND, l: &Layout, f: &Frame) {
 impl App {
     pub unsafe fn rebuild(&mut self) {
         self.drag = None;
+        self.clear_guides();
+        self.g.load_wall(&self.s.layout, self.smoke);
         for v in self.views.drain(..) {
             DestroyWindow(v.hw);
         }
@@ -89,6 +91,9 @@ impl App {
             if t == 3 && index > 0 {
                 w = px(272);
                 h = 2 * height - px(40);
+            }
+            if f.widget.as_deref() == Some("月历") {
+                h = px(276)
             }
             if t == 4 {
                 w = px(48)
@@ -181,12 +186,28 @@ impl App {
                 ..Default::default()
             });
             if !self.hidden {
-                if l.animate {
-                    AnimateWindow(hwnd, 110, AW_BLEND);
+                if l.animate && (!self.smoke || self.exercise) && !l.quiet {
+                    let r = rect_of(hwnd);
+                    let mut alpha = 255;
+                    GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, null_mut());
+                    self.views.last_mut().unwrap().transition = Some(appearance::Transition {
+                        start: std::time::Instant::now(),
+                        x: r.left,
+                        y: r.top,
+                        width: r.right - r.left,
+                        height: r.bottom - r.top,
+                        alpha,
+                    });
+                    SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                    SetTimer(hwnd, 2, 16, None);
                 }
                 SetWindowPos(
                     hwnd,
-                    if l.pin_desktop { HWND_BOTTOM } else { HWND_TOP },
+                    if l.pin_desktop && !self.smoke {
+                        shell::anchor()
+                    } else {
+                        HWND_TOP
+                    },
                     0,
                     0,
                     0,
@@ -260,7 +281,7 @@ impl App {
         shape(h, l, f);
         redraw(h);
     }
-    unsafe fn render(&mut self, k: usize) {
+    pub(super) unsafe fn render(&mut self, k: usize) {
         let v = &mut self.views[k];
         let h = v.hw;
         let mut ps = std::mem::zeroed();
@@ -280,7 +301,9 @@ impl App {
                 .replace("**", "")
                 .replace("# ", "");
             #[cfg(feature = "pro")]
-            let body = if f.meter {
+            let body = if f.widget.is_some() {
+                self.pro.widgets.value(v.index)
+            } else if f.meter {
                 self.pro.meter.clone()
             } else {
                 body
@@ -289,6 +312,9 @@ impl App {
                 v.canvas = self.g.surface(h, gr.w as _, gr.h as _).ok()
             }
             if let Some(canvas) = &mut v.canvas {
+                if f.theme.unwrap_or(l.theme) == 2 {
+                    canvas.glass(&self.g, h, l.blur);
+                }
                 match canvas.paint(
                     &self.g,
                     l,
@@ -302,7 +328,7 @@ impl App {
                 ) {
                     Ok(()) => {
                         self.painted += 1;
-                        if self.smoke && !v.folded && !canvas.has_icons() {
+                        if self.smoke && !self.exercise && !v.folded && !canvas.has_icons() {
                             self.failed = true
                         }
                     }
@@ -447,7 +473,7 @@ impl App {
             WM_SYSCOMMAND if w & 0xfff0 == SC_MINIMIZE as usize => {}
             WM_PAINT => self.render(k),
             WM_ERASEBKGND => return Some(1),
-            WM_SIZE | DECORATE => {
+            WM_SIZE | DECORATE if v.transition.is_none() => {
                 shape(h, l, f);
                 redraw(h);
             }
@@ -471,28 +497,22 @@ impl App {
                 );
                 post(h, DECORATE, 0, 0);
             }
+            WM_MOVING if l.snap => {
+                self.move_guides(h, &mut *(lparam as *mut RECT));
+                return Some(1);
+            }
             WM_EXITSIZEMOVE => {
                 let r = rect_of(h);
-                let snap = |n: i32| {
-                    if l.snap {
-                        (n as f32 / 12.).round() as i32 * 12
-                    } else {
-                        n
-                    }
-                };
-                let pos = constrain([
-                    snap(r.left),
-                    snap(r.top),
-                    r.right - r.left,
-                    r.bottom - r.top,
-                ]);
+
+                self.clear_guides();
+                let pos = constrain([r.left, r.top, r.right - r.left, r.bottom - r.top]);
                 self.checkpoint();
                 self.s.layout.frames[idx].pos = Some(pos);
                 self.save();
                 SetWindowPos(
                     h,
-                    if self.s.layout.pin_desktop {
-                        HWND_BOTTOM
+                    if self.s.layout.pin_desktop && !self.smoke {
+                        shell::anchor()
                     } else {
                         HWND_TOP
                     },
@@ -526,10 +546,34 @@ impl App {
                     self.fold(k, collapse);
                     self.save();
                 } else if p.x >= g.w - 3 * g.head {
-                    if f.tabs.is_empty() {
+                    if f.note.is_some() {
+                        self.edit(24, idx, None)
+                    } else if let Some(p) = &f.portal {
+                        open(p)
+                    } else if f.widget.is_some() || f.meter {
+                        post(self.hub, MENU, idx, -1)
+                    } else if f.tabs.is_empty() {
                         self.edit(22, idx, None)
                     } else {
                         self.next(idx)
+                    }
+                }
+            }
+            #[cfg(feature = "pro")]
+            WM_LBUTTONDOWN if f.note.is_some() => {
+                if let Some(link) = v
+                    .canvas
+                    .as_ref()
+                    .and_then(|c| c.note.as_ref())
+                    .and_then(|n| {
+                        n.link(
+                            (p.x - g.px(14)) as _,
+                            (p.y - g.head) as f32 + v.start as f32,
+                        )
+                    })
+                {
+                    if yes(&format!("打开链接？\n{link}")) {
+                        open(link)
                     }
                 }
             }
@@ -573,6 +617,7 @@ impl App {
                     SetTimer(h, 1, 750, None);
                 }
             }
+            WM_TIMER if w == 2 => return self.animate(k),
             WM_TIMER if w == 1 => {
                 if WindowFromPoint(pointer()) != h && self.drag.is_none() {
                     KillTimer(h, 1);
@@ -590,6 +635,22 @@ impl App {
                         % self.pages;
                     post(self.hub, REBUILD, 0, 0)
                 }
+            }
+            #[cfg(feature = "pro")]
+            WM_MOUSEWHEEL if f.note.is_some() => {
+                let max = v
+                    .canvas
+                    .as_ref()
+                    .and_then(|c| c.note.as_ref())
+                    .map_or(0, |n| {
+                        (n.height as i32 - g.h + g.head + g.px(12)).max(0) as usize
+                    });
+                self.views[k].start = if (w >> 16) as i16 > 0 {
+                    v.start.saturating_sub(g.px(42) as usize)
+                } else {
+                    (v.start + g.px(42) as usize).min(max)
+                };
+                redraw(h)
             }
             WM_MOUSEWHEEL => {
                 let up = (w >> 16) as i16 > 0;

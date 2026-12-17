@@ -1,0 +1,221 @@
+//! Interactive-surface regression scenarios using only in-memory fixtures.
+use super::*;
+impl App {
+    pub unsafe fn exercise(&mut self) {
+        if self.views.len() != 3 || self.painted == 0 {
+            self.failed = true;
+            self.shutdown();
+            return;
+        }
+        let step = self.step;
+        let check = match step {
+            0 => {
+                let h = self.views[0].hw;
+                SetWindowPos(
+                    h,
+                    null_mut(),
+                    32,
+                    32,
+                    468,
+                    176,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                self.frame_event(0, WM_EXITSIZEMOVE, 0, 0);
+                let valid = self.s.layout.frames[0].pos.is_some_and(|p| p[2] == 468);
+                self.s.layout.frames[0].pos = None;
+                self.organizer();
+                let dialog = self.editor.as_ref().map(|e| e.hw).unwrap_or_default();
+                if dialog.is_null() {
+                    false
+                } else {
+                    SetWindowTextW(GetDlgItem(dialog, 52), wide("示例").as_ptr());
+                    SetWindowTextW(GetDlgItem(dialog, 53), wide("预览目标").as_ptr());
+                    self.rule_event(65);
+                    let made = self.draft.rules.len() == 1;
+                    self.finish(false);
+                    valid && made && self.s.rules.is_empty()
+                }
+            }
+            1 => {
+                self.edit(20, 0, None);
+                if let Some(e) = &self.editor {
+                    SetWindowTextW(e.edit, wide("临时分区").as_ptr());
+                    self.finish(true);
+                    let added = self.s.layout.frames.iter().any(|f| f.title == "临时分区");
+                    self.panel_action(45);
+                    added && self.s.layout.frames.len() == 3
+                } else {
+                    false
+                }
+            }
+            2 => {
+                self.s.layout.frames[0].tabs.push("分组 B".into());
+                self.s.layout.frames[0].active = 1;
+                self.filter();
+                let ok = self.views[0].indices.is_empty();
+                self.s.layout.frames[0].active = 0;
+                self.filter();
+                self.frame_event(0, WM_NCLBUTTONDBLCLK, 0, 0);
+                let folded = self.views[0].folded;
+                self.s.layout.frames[0].collapsed = false;
+                self.s.layout.animate = true;
+                self.s.layout.motion = 3;
+                self.rebuild();
+                folded && ok
+            }
+            3 => {
+                let ok = self.views.iter().all(|v| v.transition.is_none());
+                self.s.layout.animate = false;
+                #[cfg(feature = "pro")]
+                {
+                    self.s.layout.frames[0].note =
+                        Some("# 示例\n**重点**  [主页](https://example.org)\n- [x] 测试".into());
+                    self.s.layout.frames[1].widget = Some("数字时钟".into());
+                    self.pro.widgets.entries = widgets::plugins(&PathBuf::new());
+                    self.pro.widgets.refresh(&self.s, &self.items, "");
+                }
+                self.rebuild();
+                ok
+            }
+            4 => {
+                #[cfg(feature = "pro")]
+                let ok = self.views[0]
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.note.is_some())
+                    && self.pro.widgets.value(1).contains(':');
+                #[cfg(not(feature = "pro"))]
+                let ok = true;
+                self.s = Settings::default();
+                self.rebuild();
+                ok
+            }
+            _ => {
+                KillTimer(self.hub, 27);
+                self.shutdown();
+                return;
+            }
+        };
+        if !check {
+            self.failed = true;
+            KillTimer(self.hub, 27);
+            self.shutdown();
+            PostQuitMessage(10 + step as i32);
+            return;
+        }
+        self.step += 1;
+    }
+}
+#[test]
+fn watcher() {
+    use std::sync::mpsc::channel;
+    let root = std::env::temp_dir().join(format!("rf-notify-{}-{}", std::process::id(), now()));
+    fs::create_dir_all(&root).unwrap();
+    let (send, rx) = channel();
+    let mut w = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(e) = event {
+            let _ = send.send(e);
+        }
+    })
+    .unwrap();
+    w.watch(&root, RecursiveMode::NonRecursive).unwrap();
+    let folder = root.join("新建文件夹");
+    fs::create_dir(&folder).unwrap();
+    let e = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(e.paths.iter().any(|p| p.ends_with("新建文件夹")));
+    let renamed = root.join("项目001");
+    fs::rename(&folder, &renamed).unwrap();
+    let mut ok = false;
+    for _ in 0..6 {
+        let Ok(e) = rx.recv_timeout(std::time::Duration::from_secs(2)) else {
+            break;
+        };
+        if e.paths.iter().any(|p| p.ends_with("项目001")) {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok);
+    drop(w);
+    fs::remove_dir(renamed).unwrap();
+    fs::remove_dir(root).unwrap()
+}
+
+#[derive(Default)]
+pub struct Stress {
+    pub long: bool,
+    pub since: Option<std::time::Instant>,
+    pub baseline: Option<[usize; 4]>,
+}
+impl Stress {
+    pub unsafe fn sample() -> [usize; 4] {
+        use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
+        let h = GetCurrentProcess();
+        let mut n = 0;
+        GetProcessHandleCount(h, &mut n);
+        let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        m.cb = std::mem::size_of_val(&m) as _;
+        let cb = m.cb;
+        GetProcessMemoryInfo(h, &mut m, cb);
+        [
+            GetGuiResources(h, GR_GDIOBJECTS) as _,
+            GetGuiResources(h, GR_USEROBJECTS) as _,
+            n as _,
+            m.PagefileUsage / 1024,
+        ]
+    }
+}
+impl App {
+    pub unsafe fn stress_step(&mut self) {
+        let Some(since) = self.stress.since else {
+            return;
+        };
+        if self.step % 5 == 0 {
+            let sample = Stress::sample();
+            if self.step == 25 {
+                self.stress.baseline = Some(sample)
+            }
+            if let Some(base) = self.stress.baseline {
+                if sample[0] > base[0] + 6
+                    || sample[1] > base[1] + 8
+                    || sample[2] > base[2] + 48
+                    || sample[3] > base[3] + 24 * 1024
+                {
+                    self.failed = true;
+                }
+            }
+            let log = std::env::current_exe()
+                .unwrap()
+                .with_extension(if self.stress.long {
+                    "soak.json"
+                } else {
+                    "stress.json"
+                });
+            let report = serde_json::json!({"cycles":self.step,"painted":self.painted,"elapsed_ms":since.elapsed().as_millis(),"baseline":self.stress.baseline,"gdi_user_handles_private_kib":sample,"failed":self.failed});
+            let _ = atomic(&log, report.to_string().as_bytes());
+            if self.failed
+                || if self.stress.long {
+                    since.elapsed().as_secs() >= 86400
+                } else {
+                    self.step >= 300
+                }
+            {
+                KillTimer(self.hub, 28);
+                self.shutdown();
+                return;
+            }
+        }
+        self.step += 1;
+        self.s.layout.theme = self.step % 5;
+        self.rebuild();
+        for k in 0..self.views.len() {
+            self.render(k);
+            if self.views[k].canvas.is_none() {
+                self.failed = true;
+            }
+        }
+        if self.stress.long && self.step == 26 {
+            SetTimer(self.hub, 28, 60000, None);
+        }
+    }
+}
