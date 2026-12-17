@@ -127,6 +127,10 @@ pub fn frame_radius(l: &Layout, t: usize) -> i32 {
     }
 }
 impl Grid {
+    pub fn height_for_rows(scale: f32, l: &Layout, rows: i32) -> i32 {
+        let grid = Self::new(1, 1, scale, l);
+        grid.head + grid.row * rows
+    }
     pub fn control(&self, x: i32, y: i32, folded: bool) -> Option<i32> {
         if x < 0 || x >= self.w || y < 0 || y >= self.head || (folded && self.w <= self.px(60)) {
             return None;
@@ -703,6 +707,21 @@ mod tests {
             let bg = luminance(rgb);
             let fg = luminance(ink_for(rgb));
             assert!((bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 4.5);
+        }
+    }
+    #[test]
+    fn bento_rows_survive_fractional_scaling() {
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for font in [10, 13, 24] {
+                let l = Layout {
+                    font,
+                    ..Default::default()
+                };
+                let h = Grid::height_for_rows(scale, &l, 2);
+                let grid = Grid::new((248. * scale) as i32, h, scale, &l);
+                assert_eq!(grid.rows, 2);
+                assert_eq!(grid.hit(1, h - 1, 0), Some(grid.cols));
+            }
         }
     }
     #[test]

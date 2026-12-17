@@ -127,7 +127,7 @@ impl App {
         let mut x = a.left + gap;
         let mut y = a.top + gap;
         let width = px((4 * (l.icon + 2 * l.gap).max(86)).max(380));
-        let height = px(40 + l.icon + l.gap + if l.captions { l.font + 14 } else { 6 });
+        let height = Grid::height_for_rows(scale, l, 1);
         let mut col = 0;
         let mut page = 0;
         let mut occupied = Vec::<[i32; 4]>::new();
@@ -149,7 +149,7 @@ impl App {
             };
             if t == 3 && index > 0 {
                 w = px(272);
-                h = 2 * height - px(40);
+                h = Grid::height_for_rows(scale, l, 2);
             }
             if f.widget.as_deref() == Some("月历") {
                 h = px(276)
