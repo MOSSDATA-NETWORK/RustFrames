@@ -37,6 +37,16 @@ impl App {
                 }
             }
             1 => {
+                self.command(373, 0, None, &[]);
+                if IsWindowVisible(self.views[0].hw) != 0 {
+                    self.failed = true;
+                }
+                for _ in 0..10 {
+                    self.hub_event(WM_TIMER, 33, 0);
+                }
+                if IsWindowVisible(self.views[0].hw) == 0 {
+                    self.failed = true;
+                }
                 self.edit(20, 0, None);
                 if let Some(e) = &self.editor {
                     SetWindowTextW(e.edit, wide("临时分区").as_ptr());

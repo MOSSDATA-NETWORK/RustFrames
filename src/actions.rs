@@ -153,6 +153,7 @@ impl App {
             add(local, 8, "锁定位置", f.locked);
             add(local, 9, "折叠", f.collapsed);
             add(local, 10, "隐藏此分区", false);
+            add(local, 373, "临时查看后方桌面（10 秒）", false);
             if f.ordinary() {
                 add(local, 22, "新增或收纳标签…", false);
                 add(local, 11, "拆出当前标签", false);
@@ -320,6 +321,21 @@ impl App {
         let l = &self.s.layout;
         let f = l.frames.get(idx);
         match id {
+            373 => {
+                if let Some(v) = self.views.iter_mut().find(|v| v.index == idx) {
+                    v.peek = 10;
+                    ShowWindow(v.hw, SW_HIDE);
+                    if !self.smoke {
+                        if let Err(e) = shell::icons(false) {
+                            message(&e)
+                        }
+                        self.update_restore_dot(false);
+                        self.tray(NIM_MODIFY);
+                    }
+                    SetTimer(self.hub, 33, 1000, None);
+                }
+                return;
+            }
             365..=368 => {
                 let Some(f) = f else {
                     return;

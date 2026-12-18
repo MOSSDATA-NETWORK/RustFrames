@@ -10,7 +10,7 @@ RustFrames is an independent Rust port and further development of [DesktopFrames
 
 Windows 10 / 11 x64，0.3.0-rc.3。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
 
-首次使用进入「选项」。新配置不预建分区，也不更改桌面文件或图标。双击托盘图标、再次启动同一版本或按 Ctrl + Alt + O 都可打开选项。升级前请先从托盘退出旧版本，保留同目录的 .data 文件夹。
+首次使用进入「选项」。新配置不预建分区，也不更改桌面文件或图标。右键托盘图标选择「选项」、再次启动同一版本或按 Ctrl + Alt + O 都可打开选项。双击托盘图标可切换全部分区的显示状态，无分区时直接打开选项。右键分区可临时查看后方桌面，10 秒后恢复。升级前请先从托盘退出旧版本，保留同目录的 .data 文件夹。
 
 - **手动管理**可新建数据分区或映射文件夹。仅扫描不会自动建框或收纳标签。Ctrl 单击标题可重命名。可在「桌面与布局」启用 Ctrl + Shift 拖动绘制分区。
 - **立即整理桌面并隐藏原图标**会按实际分类建立分区，并开启监听。分区显示项目后才隐藏 Explorer 的桌面图标列表，包括回收站等系统图标。列表隐藏期间系统图标不会被转成普通文件。文件仍在原处。可在选项中单独调整两项开关。

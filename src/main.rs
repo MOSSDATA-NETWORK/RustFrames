@@ -199,6 +199,7 @@ struct View {
     hover: Option<usize>,
     control: Option<i32>,
     folded: bool,
+    peek: u32,
     indices: Vec<usize>,
 }
 struct Editor {
@@ -378,7 +379,12 @@ impl App {
             data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             data.uCallbackMessage = TRAY;
             data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
-            let tip = wide(format!("{NAME} · 右键设置，双击打开选项"));
+            let remaining = self.views.iter().map(|v| v.peek).max().unwrap_or_default();
+            let tip = if remaining > 0 {
+                wide(format!("{NAME} · {remaining} 秒后恢复分区"))
+            } else {
+                wide(format!("{NAME} · 右键选项，双击显示或隐藏分区"))
+            };
             data.szTip[..tip.len()].copy_from_slice(&tip);
             Shell_NotifyIconW(action, &data);
         }
@@ -387,6 +393,7 @@ impl App {
         self.hidden = !self.hidden;
         self.sync_icons();
         for v in &mut self.views {
+            v.peek = 0;
             if self.hidden {
                 v.canvas = None;
             }
@@ -469,6 +476,9 @@ impl App {
                     GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 64);
                     if matches!(decode(&name).as_str(), "Progman" | "WorkerW") {
                         for v in &self.views {
+                            if v.peek != 0 {
+                                continue;
+                            }
                             SetWindowPos(
                                 v.hw,
                                 HWND_TOP,
@@ -562,7 +572,44 @@ impl App {
                 }
             }
             TRAY if l as u32 == WM_RBUTTONUP => self.menu(usize::MAX, None),
-            TRAY if l as u32 == WM_LBUTTONDBLCLK => self.show_options(),
+            TRAY if l as u32 == WM_LBUTTONDBLCLK => {
+                if self.views.is_empty() {
+                    self.show_options();
+                } else {
+                    self.toggle();
+                }
+            }
+            WM_TIMER if w == 33 => {
+                for v in &mut self.views {
+                    if v.peek == 0 {
+                        continue;
+                    }
+                    v.peek -= 1;
+                    if v.peek == 0 && !self.hidden {
+                        SetWindowPos(
+                            v.hw,
+                            if self.s.layout.pin_desktop {
+                                shell::anchor()
+                            } else {
+                                HWND_TOP
+                            },
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                        );
+                        redraw(v.hw);
+                    }
+                }
+                if self.views.iter().all(|v| v.peek == 0) {
+                    KillTimer(self.hub, 33);
+                    self.sync_icons();
+                }
+                if !self.smoke {
+                    self.tray(NIM_MODIFY);
+                }
+            }
             WM_HOTKEY if w == 1 => self.toggle(),
             WM_HOTKEY if w == 2 => self.search(),
             WM_HOTKEY if w == 3 => self.show_options(),

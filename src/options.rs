@@ -227,7 +227,8 @@ impl App {
         if self.smoke {
             return;
         }
-        let hide = self.scanned
+        let hide = self.views.iter().all(|v| v.peek == 0)
+            && self.scanned
             && !self.hidden
             && self.s.hide_icons
             && self
