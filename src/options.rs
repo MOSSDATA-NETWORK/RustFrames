@@ -1,0 +1,1040 @@
+//! DesktopFramesPlus OptionsFormManager navigation and staged settings, hosted by Win32.
+use super::*;
+const PAGES: [&str; 10] = [
+    "常规",
+    "桌面与布局",
+    "外观",
+    "效果",
+    "分区行为",
+    "配置与规则",
+    "快捷键",
+    "集成与隐私",
+    "备份与工具",
+    "诊断",
+];
+pub struct Options {
+    pub hw: HWND,
+    font: HFONT,
+    heading: HFONT,
+    custom: bool,
+    controls: Vec<(usize, HWND, String)>,
+    page: usize,
+    scale: f32,
+    initial_start: bool,
+}
+pub fn included(s: &Settings, i: &Item) -> bool {
+    s.organize
+        || i.portal
+        || s.layout.extra.contains(&i.path)
+        || s.layout.manual.contains_key(&i.path)
+}
+pub fn sync_frames(s: &mut Settings, items: &[Item]) -> bool {
+    let mut changed = false;
+    let l = &mut s.layout;
+    if !s.organize {
+        return false;
+    }
+    l.frames.retain(|f| {
+        let keep = !f.generated
+            || f.theme.is_some()
+            || f.tint.is_some()
+            || f.hidden
+            || f.collapsed
+            || f.caption.is_some()
+            || !f.ordinary()
+            || !f.tabs.is_empty()
+            || f.locked
+            || f.pos.is_some()
+            || items.iter().any(|i| !i.portal && i.group == f.title);
+        changed |= !keep;
+        keep
+    });
+    for i in items {
+        if i.portal
+            || s.ignored.contains(&i.group)
+            || l.frames
+                .iter()
+                .any(|f| f.ordinary() && (f.title == i.group || f.tabs.contains(&i.group)))
+        {
+            continue;
+        }
+        let mut f = Frame::new(&i.group);
+        f.generated = true;
+        l.frames.push(f);
+        changed = true
+    }
+    changed
+}
+unsafe fn text(h: HWND) -> String {
+    let mut buf = vec![0; GetWindowTextLengthW(h) as usize + 1];
+    GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as _);
+    decode(&buf)
+}
+pub unsafe fn keyboard(msg: &MSG) -> bool {
+    let hw = APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .and_then(|a| a.options.as_ref().map(|o| o.hw))
+    });
+    let Some(hw) = hw else { return false };
+    if msg.hwnd != hw && IsChild(hw, msg.hwnd) == 0 {
+        return false;
+    }
+    if msg.message == WM_KEYDOWN {
+        match msg.wParam {
+            70 if GetKeyState(VK_CONTROL as i32) < 0 => {
+                let e = GetDlgItem(hw, 10);
+                SetFocus(e);
+                SendMessageW(e, 0xb1, 0, -1);
+                return true;
+            }
+            27 => {
+                post(hw, WM_CLOSE, 0, 0);
+                return true;
+            }
+            13 if msg.hwnd == GetDlgItem(hw, 10) => {
+                post(hw, WM_COMMAND, 11, 0);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    IsDialogMessageW(hw, msg) != 0
+}
+impl Options {
+    unsafe fn control(
+        &mut self,
+        page: usize,
+        id: i32,
+        kind: &str,
+        label: &str,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> HWND {
+        let px = |n: i32| (n as f32 * self.scale).round() as i32;
+        let style = if self.custom && kind == "BUTTON" && (style == 0 || style == BS_FLAT as u32) {
+            BS_OWNERDRAW as u32
+        } else {
+            style
+        };
+        let c = CreateWindowExW(
+            0,
+            wide(kind).as_ptr(),
+            wide(label).as_ptr(),
+            WS_CHILD
+                | style
+                | if page == 99 { WS_VISIBLE } else { 0 }
+                | if kind != "STATIC" { WS_TABSTOP } else { 0 },
+            px(x),
+            px(y),
+            px(w),
+            px(h),
+            self.hw,
+            id as _,
+            instance(),
+            null(),
+        );
+        SendMessageW(
+            c,
+            WM_SETFONT,
+            if id == 12 { self.heading } else { self.font } as _,
+            1,
+        );
+        if page != 99 {
+            self.controls.push((page, c, label.into()));
+        }
+        c
+    }
+    unsafe fn choice(&mut self, page: usize, y: i32, id: i32, label: &str, selected: bool) {
+        self.control(
+            page,
+            id,
+            "BUTTON",
+            label,
+            BS_RADIOBUTTON as u32,
+            224,
+            86 + 44 * y,
+            400,
+            34,
+        );
+        self.mark(id, selected)
+    }
+    unsafe fn row(&mut self, page: usize, y: i32, id: i32, label: &str, on: Option<bool>) {
+        let chk = on.is_some();
+        let c = self.control(
+            page,
+            id,
+            if id == 0 { "STATIC" } else { "BUTTON" },
+            label,
+            if chk { BS_AUTOCHECKBOX as _ } else { 0 },
+            224,
+            86 + 44 * y,
+            if chk || id == 0 { 500 } else { 355 },
+            34,
+        );
+        if on == Some(true) {
+            SendMessageW(c, BM_SETCHECK, 1, 0);
+        }
+    }
+    unsafe fn check(&self, id: i32) -> bool {
+        SendMessageW(GetDlgItem(self.hw, id), BM_GETCHECK, 0, 0) == 1
+    }
+    unsafe fn mark(&self, id: i32, on: bool) {
+        SendMessageW(GetDlgItem(self.hw, id), BM_SETCHECK, on as _, 0);
+    }
+    unsafe fn page(&mut self, page: usize) {
+        self.page = page;
+        for &(p, c, _) in &self.controls {
+            ShowWindow(c, if page == p { SW_SHOW } else { SW_HIDE });
+        }
+        SetWindowTextW(GetDlgItem(self.hw, 12), wide(PAGES[page]).as_ptr());
+        for n in 0..PAGES.len() {
+            let button = GetDlgItem(self.hw, 100 + n as i32);
+            SetWindowLongPtrW(button, GWLP_USERDATA, (n == page) as _);
+            InvalidateRect(button, null(), 1);
+        }
+    }
+    unsafe fn find(&mut self, next: bool) {
+        let q = text(GetDlgItem(self.hw, 10)).trim().to_lowercase();
+        if q.is_empty() {
+            self.page(0);
+            return;
+        }
+        for i in 0..PAGES.len() {
+            let j = if next {
+                (i + self.page + 1) % PAGES.len()
+            } else {
+                i
+            };
+            if PAGES[j].contains(&q)
+                || self
+                    .controls
+                    .iter()
+                    .any(|(p, _, label)| *p == j && label.to_lowercase().contains(&q))
+            {
+                self.page(j);
+                return;
+            }
+        }
+        SetWindowTextW(GetDlgItem(self.hw, 12), wide("没有匹配的选项").as_ptr());
+    }
+}
+impl App {
+    pub fn sync_icons(&mut self) {
+        if self.smoke {
+            return;
+        }
+        let hide = self.scanned
+            && !self.hidden
+            && self.s.hide_icons
+            && self
+                .views
+                .iter()
+                .any(|v| !v.indices.is_empty() && !v.hw.is_null());
+        if let Err(e) = unsafe { shell::icons(hide) } {
+            if hide {
+                self.s.hide_icons = false;
+            }
+            message(&format!(
+                "无法切换 Windows 桌面图标。请检查资源管理器。\n{e}"
+            ))
+        }
+        unsafe {
+            self.update_restore_dot(hide && self.s.hide_icons);
+        }
+    }
+    pub unsafe fn register_keys(&self) {
+        if self.smoke {
+            return;
+        }
+        for i in 1..=3 {
+            UnregisterHotKey(self.hub, i);
+        }
+        if self.s.hotkeys {
+            for (i, binding) in self.s.bindings.iter().enumerate() {
+                if let Some((mods, key)) = shortcut_key(binding) {
+                    if RegisterHotKey(self.hub, i as i32 + 1, mods, key) == 0 {
+                        message(&format!("{binding} 已被占用，请在「选项 → 快捷键」更改。"));
+                    }
+                }
+            }
+        }
+    }
+    pub unsafe fn organize_desktop(&mut self, on: bool) {
+        self.checkpoint();
+        self.s.setup_done = true;
+        self.s.organize = on;
+        self.s.hide_icons = on;
+        if !on {
+            self.s.auto_move = false;
+        }
+        if on {
+            self.hidden = false;
+            self.query.clear();
+            self.s.watch = true;
+            sync_frames(&mut self.s, &self.items);
+        }
+        self.changed();
+        self.sync_icons();
+        self.scan_status();
+        if let Some(o) = &self.options {
+            o.mark(201, self.s.watch);
+            o.mark(202, on);
+            o.mark(203, on);
+        }
+    }
+    pub unsafe fn close_options(&mut self) {
+        if let Some(o) = self.options.take() {
+            DestroyWindow(o.hw);
+            DeleteObject(o.font);
+            DeleteObject(o.heading);
+        }
+    }
+    pub unsafe fn scan_status(&self) {
+        if let Some(o) = &self.options {
+            SetWindowTextW(
+                GetDlgItem(o.hw, 364),
+                wide(if self.s.auto_move {
+                    "停止自动移动"
+                } else {
+                    "启用自动移动"
+                })
+                .as_ptr(),
+            );
+            let n = self.items.iter().filter(|i| !i.portal).count();
+            let status = if self.smoke {
+                format!("示例数据    ·    {n} 个项目    ·    未访问实际桌面")
+            } else if !self.scanned {
+                "正在扫描桌面…".into()
+            } else {
+                format!(
+                    "扫描到 {n} 项    ·    {} 个分区    ·    {}",
+                    self.s
+                        .layout
+                        .frames
+                        .iter()
+                        .filter(|f| !f.hidden && (!f.generated || self.s.organize))
+                        .count(),
+                    if self.s.organize {
+                        "自动整理已启用"
+                    } else {
+                        "手动管理"
+                    }
+                )
+            };
+            SetWindowTextW(GetDlgItem(o.hw, 13), wide(status).as_ptr());
+        }
+    }
+    pub unsafe fn show_options(&mut self) {
+        if let Some(o) = &self.options {
+            ShowWindow(o.hw, SW_RESTORE);
+            SetForegroundWindow(o.hw);
+            return;
+        }
+        let r = desktop::work(&rect_of(self.hub));
+        let scale = (GetDpiForSystem() as f32 / 96.)
+            .min((r.right - r.left) as f32 / 790.)
+            .min((r.bottom - r.top - 44) as f32 / 580.);
+        let px = |v: i32| (v as f32 * scale).round() as i32;
+        let mut bounds = RECT {
+            left: 0,
+            top: 0,
+            right: px(762),
+            bottom: px(566),
+        };
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        AdjustWindowRectEx(&mut bounds, style, 0, WS_EX_APPWINDOW);
+        let w = bounds.right - bounds.left;
+        let h = bounds.bottom - bounds.top;
+        let hw = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            wide(ECLASS).as_ptr(),
+            wide(format!("{NAME}   ·   选项")).as_ptr(),
+            style,
+            (r.left + r.right - w) / 2,
+            (r.top + r.bottom - h) / 2,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            instance(),
+            null(),
+        );
+        if hw.is_null() {
+            message("选项窗口创建失败");
+            return;
+        }
+        let font = CreateFontW(
+            -px(14),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            wide("Microsoft YaHei UI").as_ptr(),
+        );
+        let mut o = Options {
+            hw,
+            font,
+            heading: CreateFontW(
+                -px(19),
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Microsoft YaHei UI").as_ptr(),
+            ),
+            custom: self.g.prefs.contrast.is_none(),
+            scale,
+            controls: vec![],
+            page: 0,
+            initial_start: !self.smoke && actions::startup(None),
+        };
+        o.control(
+            99,
+            10,
+            "EDIT",
+            "",
+            WS_BORDER | ES_AUTOHSCROLL as u32,
+            18,
+            18,
+            134,
+            29,
+        );
+        o.control(99, 11, "BUTTON", "查找", 0, 155, 17, 46, 31);
+        for (n, label) in PAGES.iter().enumerate() {
+            o.control(
+                99,
+                100 + n as i32,
+                "BUTTON",
+                label,
+                BS_FLAT as u32,
+                18,
+                61 + n as i32 * 43,
+                183,
+                39,
+            );
+        }
+        o.control(99, 12, "STATIC", "", 0, 224, 22, 495, 28);
+        o.control(99, 13, "STATIC", "", 0, 224, 52, 506, 26);
+        o.control(99, 0, "STATIC", "Ctrl + F  查找选项", 0, 20, 523, 184, 26);
+        for (i, (id, title)) in [(3, "应用"), (1, "保存"), (2, "取消")].iter().enumerate() {
+            o.control(
+                99,
+                *id,
+                "BUTTON",
+                title,
+                0,
+                407 + 113 * i as i32,
+                514,
+                104,
+                36,
+            );
+        }
+
+        let s = &self.s;
+        let l = &s.layout;
+        o.row(0, 0, 200, "登录 Windows 时启动", Some(o.initial_start));
+        o.row(0, 1, 201, "监听桌面与映射文件夹的变化", Some(s.watch));
+        o.row(0, 2, 202, "自动整理桌面项目到分类分区", Some(s.organize));
+        o.row(
+            0,
+            3,
+            203,
+            "分区显示后隐藏 Windows 桌面图标，退出时恢复",
+            Some(s.hide_icons),
+        );
+        o.row(0, 4, 360, "立即整理桌面并隐藏原图标", None);
+        o.row(0, 5, 362, "恢复 Windows 桌面并停止自动分区", None);
+        o.row(0, 6, 0, "立即整理按分类建立引用，保留原文件位置。", None);
+        o.row(0, 7, 20, "新建数据分区…", None);
+        o.row(0, 8, 25, "新建映射分区…", None);
+        o.row(1, 0, 204, "固定在桌面层", Some(l.pin_desktop));
+        o.row(1, 1, 205, "分区自动吸附", Some(l.snap));
+        o.row(1, 2, 206, "拖动时显示对齐辅助线", Some(l.guides));
+        o.row(1, 3, 308, "重排分区到主屏幕", None);
+        o.row(1, 4, 309, "显示全部隐藏分区", None);
+        o.row(1, 5, 371, "保存命名布局快照…", None);
+        o.row(1, 6, 372, "恢复布局快照…", None);
+        o.row(
+            1,
+            8,
+            216,
+            "在桌面按 Ctrl + Shift 拖动绘制分区",
+            Some(s.draw_frames),
+        );
+        o.row(
+            1,
+            7,
+            217,
+            "隐藏桌面图标时，在桌面右下角显示恢复圆点",
+            Some(s.show_dot),
+        );
+        for (i, n) in THEMES.iter().enumerate() {
+            o.choice(2, i as i32, 1000 + i as i32, n, l.theme == i);
+        }
+        o.row(2, 5, 207, "显示图标名称", Some(l.captions));
+        o.row(2, 6, 208, "图标卡片背景", Some(l.tile));
+        o.row(2, 7, 27, "透明度、图标大小、间距、圆角和字体…", None);
+        o.row(2, 8, 34, "导入主题…", None);
+        o.row(3, 0, 209, "低功耗模式（关闭过渡和折射）", Some(l.quiet));
+        for (i, t) in ["关闭动画", "淡入", "滑入", "缩放", "回弹"]
+            .iter()
+            .enumerate()
+        {
+            o.choice(
+                3,
+                i as i32 + 1,
+                1100 + i as i32,
+                t,
+                i == if l.animate {
+                    l.motion.max(1) as usize
+                } else {
+                    0
+                },
+            );
+        }
+        o.row(3, 6, 33, "玻璃折射强度…", None);
+        o.row(3, 7, 356, "导出当前主题", None);
+        o.row(4, 0, 210, "单击打开项目", Some(s.single_click));
+        o.row(4, 1, 211, "鼠标离开后自动折叠", Some(l.auto_hide));
+        o.row(4, 2, 0, "自动折叠延迟（150 至 5000 毫秒）", None);
+        o.control(
+            4,
+            212,
+            "EDIT",
+            &s.roll_delay.to_string(),
+            WS_BORDER | ES_NUMBER as u32,
+            224,
+            218,
+            150,
+            30,
+        );
+        o.row(4, 4, 0, "按住 Ctrl 滚动鼠标滚轮可切换分区页。", None);
+        o.row(5, 0, 39, "桌面整理规则与分类预览…", None);
+        o.row(5, 1, 32, "设置各分类的实际移动目录…", None);
+        o.row(5, 2, 311, "撤销上一次实际移动…", None);
+        o.row(5, 3, 38, "导入 DesktopFramesPlus 整理规则…", None);
+        o.row(5, 4, 31, "预览并移动已有文件和文件夹…", None);
+        o.control(
+            5,
+            364,
+            "BUTTON",
+            if s.auto_move {
+                "停止自动移动"
+            } else {
+                "启用自动移动"
+            },
+            0,
+            593,
+            130,
+            144,
+            34,
+        );
+        o.control(5, 21, "BUTTON", "批量编辑规则…", 0, 593, 86, 144, 34);
+        if cfg!(feature = "pro") {
+            o.row(5, 5, 30, "保存工作空间…", None);
+            o.row(5, 6, 37, "前台程序切换规则…", None);
+            o.row(5, 7, 213, "扫描开始菜单程序", Some(s.programs));
+            o.row(5, 8, 214, "从壁纸取色", Some(l.wallpaper));
+        }
+        o.row(6, 0, 215, "启用全局快捷键", Some(s.hotkeys));
+        for (i, name) in ["显示或隐藏桌面分区", "搜索项目", "打开选项"]
+            .iter()
+            .enumerate()
+        {
+            let y = 130 + i as i32 * 48;
+            o.control(6, 0, "STATIC", name, 0, 224, y + 4, 184, 28);
+            o.control(
+                6,
+                220 + i as i32,
+                "EDIT",
+                &s.bindings[i],
+                WS_BORDER | ES_AUTOHSCROLL as u32,
+                418,
+                y,
+                230,
+                32,
+            );
+        }
+        o.row(6, 5, 0, "组合键需包含 Ctrl 或 Alt，可搭配 Shift。", None);
+        o.row(
+            6,
+            6,
+            0,
+            "支持字母、数字或 F1 至 F24（系统保留 F12）。",
+            None,
+        );
+        o.row(6, 7, 0, "Ctrl + F     在此窗口中查找选项", None);
+        o.row(
+            7,
+            0,
+            0,
+            "分类规则、路径和布局保存在本机，未启用使用统计。",
+            None,
+        );
+        o.row(7, 1, 318, "查看本地配置目录", None);
+        if cfg!(feature = "pro") {
+            o.row(7, 2, 316, "打开规则插件目录", None);
+        }
+        o.row(8, 0, 319, "备份当前配置", None);
+        o.row(8, 1, 320, "从备份恢复配置…", None);
+        o.row(8, 2, 35, "导入 DesktopFramesPlus 分区…", None);
+        o.row(8, 3, 322, "撤销上一次布局更改", None);
+        o.row(8, 4, 318, "打开备份与配置目录", None);
+        o.row(8, 5, 0, "备份包含布局和规则，不包含桌面文件。", None);
+        o.row(
+            9,
+            0,
+            0,
+            &format!("{NAME}  {}", env!("CARGO_PKG_VERSION")),
+            None,
+        );
+        o.row(9, 1, 7, "重新扫描桌面", None);
+        o.row(9, 2, 363, "检查 Explorer、显示器与扫描路径", None);
+        o.row(9, 3, 321, "关于 RustFrames", None);
+        o.page(0);
+        self.options = Some(o);
+        self.scan_status();
+        // STARTF_USESHOWWINDOW can override the first ShowWindow request.
+        ShowWindow(hw, SW_SHOW);
+        if IsWindowVisible(hw) == 0 || IsIconic(hw) != 0 {
+            ShowWindow(hw, SW_RESTORE);
+        }
+        SetForegroundWindow(hw);
+    }
+    unsafe fn apply_options(&mut self) -> bool {
+        let Some(o) = &self.options else { return false };
+        let Ok(delay) = text(GetDlgItem(o.hw, 212))
+            .parse::<u32>()
+            .map_err(|_| ())
+            .and_then(|n| {
+                if (150..=5000).contains(&n) {
+                    Ok(n)
+                } else {
+                    Err(())
+                }
+            })
+        else {
+            message("折叠延迟应为 150 至 5000 毫秒。");
+            return false;
+        };
+        let mut next = self.s.clone();
+        next.setup_done = true;
+        next.roll_delay = delay;
+        next.watch = o.check(201);
+        if !next.watch {
+            next.auto_move = false;
+        }
+        next.organize = o.check(202);
+        if !next.organize && self.s.organize {
+            next.auto_move = false;
+        }
+        next.hide_icons = o.check(203);
+        next.single_click = o.check(210);
+        next.show_dot = o.check(217);
+        next.hotkeys = o.check(215);
+        let mut assigned = std::collections::HashSet::new();
+        for (i, binding) in next.bindings.iter_mut().enumerate() {
+            *binding = text(GetDlgItem(o.hw, 220 + i as i32)).trim().to_string();
+            if !shortcut_key(binding).is_some_and(|k| assigned.insert(k)) {
+                message("快捷键不能重复，请使用 Ctrl+Alt+F 等有效组合。");
+                return false;
+            }
+        }
+        next.draw_frames = o.check(216);
+        if cfg!(feature = "pro") {
+            next.programs = o.check(213);
+            next.layout.wallpaper = o.check(214);
+        }
+        next.layout.pin_desktop = o.check(204);
+        next.layout.snap = o.check(205);
+        next.layout.guides = o.check(206);
+        next.layout.captions = o.check(207);
+        next.layout.tile = o.check(208);
+        next.layout.quiet = o.check(209);
+        next.layout.auto_hide = o.check(211);
+        if let Some(theme) = (0..5).find(|i| o.check(1000 + i)) {
+            if next.layout.theme != theme as usize {
+                next.layout.theme = theme as usize;
+                for f in &mut next.layout.frames {
+                    f.theme = None;
+                    f.tint = None;
+                }
+            }
+        }
+        if let Some(motion) = (0..5).find(|i| o.check(1100 + i)) {
+            next.layout.animate = motion != 0;
+            next.layout.motion = motion as u8;
+        }
+        let start = o.check(200);
+        if !self.smoke && start != o.initial_start {
+            actions::startup(Some(start));
+            if actions::startup(None) != start {
+                message("无法更新 Windows 登录启动项。");
+                return false;
+            }
+            self.options.as_mut().unwrap().initial_start = start;
+        }
+        if next.organize && !self.s.organize {
+            self.hidden = false;
+            self.query.clear();
+        }
+        let keys = next.hotkeys != self.s.hotkeys || next.bindings != self.s.bindings;
+        self.checkpoint();
+        self.s = next;
+        sync_frames(&mut self.s, &self.items);
+        if keys {
+            self.register_keys();
+        }
+        self.changed();
+        self.scan_status();
+        true
+    }
+    pub unsafe fn options_event(&mut self, m: u32, w: usize) -> Option<isize> {
+        match m {
+            WM_CLOSE => self.close_options(),
+            WM_COMMAND => {
+                let id = w & 65535;
+                let o = self.options.as_mut()?;
+                match id {
+                    10 if w >> 16 == EN_CHANGE as usize => o.find(false),
+                    11 => o.find(true),
+                    1000..=1004 | 1100..=1104 => {
+                        let base = if id < 1100 { 1000 } else { 1100 };
+                        for n in base..base + 5 {
+                            o.mark(n, n == id as i32);
+                        }
+                    }
+                    100..=109 => o.page(id - 100),
+                    1 | 3 => {
+                        if self.apply_options() && id == 1 {
+                            self.close_options();
+                        }
+                    }
+                    2 => self.close_options(),
+                    202 => {
+                        let on = o.check(202);
+                        o.mark(203, on);
+                        if on {
+                            o.mark(201, true)
+                        }
+                    }
+                    360 | 362 => self.organize_desktop(id == 360),
+                    371 => self.edit(41, usize::MAX, None),
+                    372 => self.restore_snapshot(),
+                    363 => message(&format!(
+                        "Explorer 连接{}\n显示器布局 {}\n扫描目录\n{}",
+                        if shell::desktop_view().is_ok() {
+                            "正常"
+                        } else {
+                            "失败"
+                        },
+                        shell::topology(),
+                        roots(&self.s)
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )),
+                    7
+                    | 20
+                    | 21
+                    | 25
+                    | 27
+                    | 30
+                    | 31..=35
+                    | 37..=39
+                    | 308
+                    | 309
+                    | 311
+                    | 316
+                    | 318..=322
+                    | 356
+                    | 364 => {
+                        let cmd = id;
+                        self.command(cmd, usize::MAX, None, &[]);
+                        self.scan_status();
+                        if let Some(o) = &self.options {
+                            if cmd == 364 {
+                                o.mark(201, self.s.watch);
+                            }
+                        }
+                        if matches!(cmd, 320 | 322) {
+                            self.close_options();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+impl App {
+    pub unsafe fn exercise_options(&mut self) -> bool {
+        self.s = Settings::default();
+        self.scanned = true;
+        self.rebuild();
+        if !self.views.is_empty() {
+            return false;
+        }
+        self.show_options();
+        let Some(o) = self.options.as_mut() else {
+            return false;
+        };
+        let hw = o.hw;
+        for page in 0..PAGES.len() {
+            o.page(page);
+            if !o
+                .controls
+                .iter()
+                .any(|(n, h, _)| *n == page && IsWindowVisible(*h) != 0)
+            {
+                return false;
+            }
+        }
+        SetWindowTextW(GetDlgItem(hw, 10), wide("快捷键").as_ptr());
+        o.find(false);
+        if o.page != 6 {
+            return false;
+        }
+        o.mark(210, true);
+        self.options_event(WM_COMMAND, 1003);
+        self.options_event(WM_COMMAND, 2);
+        if self.s.single_click || self.options.is_some() || self.s.layout.theme != 1 {
+            return false;
+        }
+        self.show_options();
+        self.options.as_ref().unwrap().mark(210, true);
+        self.options_event(WM_COMMAND, 1000);
+        self.options_event(WM_COMMAND, 3);
+        if !self.s.single_click || self.options.is_none() || self.s.layout.theme != 0 {
+            return false;
+        }
+        self.options_event(WM_COMMAND, 360);
+        self.rebuild();
+        let good = self.s.hide_icons
+            && self.s.organize
+            && self.views.len() == 3
+            && self.views.iter().all(|v| !v.indices.is_empty());
+        self.options_event(WM_COMMAND, 362);
+        self.rebuild();
+        self.options_event(WM_COMMAND, 1);
+        good && self.views.is_empty()
+            && !self.s.hide_icons
+            && !self.s.organize
+            && self.options.is_none()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn opt_in_groups_and_restore() {
+        let mut s = Settings::default();
+        let mut items = vec![
+            Item {
+                group: "文件夹".into(),
+                path: "work".into(),
+                ..Default::default()
+            },
+            Item {
+                group: "游戏".into(),
+                path: "game".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(!sync_frames(&mut s, &items));
+        assert!(s.layout.frames.is_empty());
+        s.layout.ensure("自定义");
+        s.organize = true;
+        assert!(sync_frames(&mut s, &items));
+        assert!(!sync_frames(&mut s, &items));
+        assert_eq!(s.layout.frames.len(), 3);
+        items.pop();
+        assert!(sync_frames(&mut s, &items));
+        assert_eq!(s.layout.frames.len(), 2);
+        s.organize = false;
+        assert!(!included(&s, &items[0]));
+        s.layout.extra.push(items[0].path.clone());
+        assert!(included(&s, &items[0]));
+    }
+}
+
+// Equivalent of OptionsFormManager.SetTabButtonColors. Keep the Win32 button
+// for keyboard activation, hit testing, focus and accessibility.
+pub unsafe fn draw_item(data: isize) -> isize {
+    use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+    let d = &*(data as *const DRAWITEMSTRUCT);
+    let id = d.CtlID;
+    let nav = (100..110).contains(&id);
+    let active = GetWindowLongPtrW(d.hwndItem, GWLP_USERDATA) != 0;
+    let primary = active || matches!(id, 1 | 360);
+    let palette = [
+        0x1264ac_u32,
+        0xdaa520,
+        0x800080,
+        0x294a7a,
+        0x00bfff,
+        0xff1493,
+        0x8b4513,
+        0x1264ac,
+        0x228b22,
+        0xdc3545,
+    ];
+    let bg = if d.itemState & ODS_SELECTED != 0 {
+        0x18446c
+    } else if active && nav {
+        palette[(id - 100) as usize]
+    } else if primary {
+        palette[0]
+    } else if nav {
+        0xe6e8eb
+    } else {
+        0xeff2f7
+    };
+    let rgb = |v: u32| v.swap_bytes() >> 8;
+    let dc = d.hDC;
+    let restore = SaveDC(dc);
+    let brush = CreateSolidBrush(rgb(bg));
+    let mut r = d.rcItem;
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+    SetBkMode(dc, TRANSPARENT as _);
+    let color = if primary && !matches!(bg, 0xdaa520 | 0x00bfff | 0xff1493) {
+        0xffffff
+    } else {
+        0x142032
+    };
+    SetTextColor(dc, rgb(color));
+    let font = SendMessageW(d.hwndItem, WM_GETFONT, 0, 0);
+    if font != 0 {
+        SelectObject(dc, font as _);
+    }
+    if nav {
+        r.left += (r.bottom - r.top) / 2;
+    }
+    let mut buf = wide(text(d.hwndItem));
+    DrawTextW(
+        dc,
+        buf.as_mut_ptr(),
+        -1,
+        &mut r,
+        DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | if nav { DT_LEFT } else { DT_CENTER },
+    );
+    if d.itemState & ODS_FOCUS != 0 {
+        let mut outline = d.rcItem;
+        InflateRect(&mut outline, -3, -3);
+        DrawFocusRect(dc, &outline);
+    }
+    RestoreDC(dc, restore);
+    1
+}
+
+// Ctrl/Alt, optional Shift and a single letter, digit or function key.
+pub fn shortcut_key(input: &str) -> Option<(u32, u32)> {
+    let upper = input.to_ascii_uppercase();
+    let mut pieces = upper.split('+').map(str::trim);
+    let key = pieces.next_back()?;
+    let mut modifiers = 0;
+    for word in pieces {
+        let v = match word {
+            "CTRL" => MOD_CONTROL,
+            "ALT" => MOD_ALT,
+            "SHIFT" => MOD_SHIFT,
+            _ => return None,
+        };
+        if modifiers & v != 0 {
+            return None;
+        }
+        modifiers |= v;
+    }
+    if modifiers & (MOD_CONTROL | MOD_ALT) == 0 {
+        return None;
+    }
+    let code = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        key.as_bytes()[0] as u32
+    } else {
+        let n = key.strip_prefix('F')?.parse::<u32>().ok()?;
+        if !(1..=24).contains(&n) || n == 12 {
+            return None;
+        }
+        VK_F1 as u32 + n - 1
+    };
+    Some((modifiers | MOD_NOREPEAT, code))
+}
+#[test]
+fn keyboard_choices() {
+    assert_eq!(
+        shortcut_key("ctrl+Alt + F"),
+        Some((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 70))
+    );
+    assert_eq!(
+        shortcut_key("Shift+Ctrl+F3"),
+        Some((MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F3 as u32))
+    );
+    for bad in ["A", "Shift+A", "Alt+Alt+Q", "CTRL+F12", "Ctrl+F25"] {
+        assert!(shortcut_key(bad).is_none());
+    }
+}
+impl App {
+    unsafe fn restore_snapshot(&mut self) {
+        if self.s.snapshots.is_empty() {
+            message("尚未保存布局快照。");
+            return;
+        }
+        let menu = CreatePopupMenu();
+        for (i, k) in self.s.snapshots.keys().enumerate() {
+            actions::add(menu, i + 1, &k.replace('&', "&&"), false);
+        }
+        let p = pointer();
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            p.x,
+            p.y,
+            0,
+            self.options.as_ref().unwrap().hw,
+            null(),
+        );
+        DestroyMenu(menu);
+        if id <= 0 {
+            return;
+        }
+        let Some((layout, organized)) = self.s.snapshots.values().nth(id as usize - 1).cloned()
+        else {
+            return;
+        };
+        if !yes("恢复此快照的布局？窗口内未应用的选项会被放弃。不会移动磁盘文件。")
+        {
+            return;
+        }
+        self.checkpoint();
+        self.s.layout = layout;
+        self.s.organize = organized;
+        self.s.hide_icons &= organized;
+        self.s.auto_move = false;
+        self.close_options();
+        self.changed();
+    }
+}

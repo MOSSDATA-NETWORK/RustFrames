@@ -241,7 +241,8 @@ impl Auto {
         items: &[Item],
         when: u64,
     ) -> (Vec<Candidate>, bool) {
-        if !s.watch || s.move_to.is_empty() || !crate::evidence::local_path(desktop) {
+        if !s.watch || !s.auto_move || s.move_to.is_empty() || !crate::evidence::local_path(desktop)
+        {
             *self = Self::default();
             return (vec![], false);
         }
@@ -273,13 +274,7 @@ impl Auto {
             let Some(&(first, last, old)) = self.pending.get(p) else {
                 continue;
             };
-            let Some(to) = self.routes.get(&item.group).filter(|_| {
-                item.score >= 85
-                    && !matches!(
-                        item.group.as_str(),
-                        "游戏" | "办公" | "游戏平台" | "安装包" | "疑似游戏" | "待整理"
-                    )
-            }) else {
+            let Some(to) = self.routes.get(&item.group).filter(|_| eligible(item)) else {
                 self.pending.remove(p);
                 continue;
             };
@@ -325,6 +320,7 @@ fn stable_auto() {
     fs::create_dir_all(&desk).unwrap();
     fs::create_dir_all(&target).unwrap();
     let mut s = Settings::default();
+    s.auto_move = true;
     s.move_to.insert("文件夹".into(), target.clone());
     let path = desk.join("资料");
     let i = classify(&path, String::new(), true, &[], &s);
@@ -342,4 +338,90 @@ fn stable_auto() {
     fs::write(target.join("资料/install.exe"), "").unwrap();
     assert!(fingerprint(&target.join("资料")).is_err());
     assert!(valid_target(&desk, &desk).is_err());
+}
+
+// DesktopFramesPlus AutoOrganizeManager.Preview, with the same scope checks
+// for existing items as for new arrivals. Opening the preview never moves data.
+fn eligible(i: &Item) -> bool {
+    i.score >= 85
+        && !matches!(
+            i.group.as_str(),
+            "游戏" | "办公" | "游戏平台" | "安装包" | "疑似游戏" | "待整理"
+        )
+}
+pub fn preview_existing(desktop: &Path, s: &Settings, items: &[Item]) -> (Vec<Candidate>, String) {
+    let mut candidates = vec![];
+    let mut lines = vec![];
+    for it in items
+        .iter()
+        .filter(|it| !it.portal && it.path.parent() == Some(desktop))
+    {
+        let Some(dir) = s.move_to.get(&it.group) else {
+            continue;
+        };
+        let result = (|| -> io::Result<_> {
+            if !eligible(it) {
+                return Err(io::Error::other("受保护的分类或低置信度"));
+            }
+            valid_target(desktop, dir)?;
+            let record = plan(&it.path, dir)?;
+            let stamp = fingerprint(&it.path)?;
+            Ok((record, stamp))
+        })();
+        match result {
+            Ok((record, stamp)) => {
+                lines.push(format!(
+                    "移动  {}\n    → {}",
+                    record.from.display(),
+                    record.to.display()
+                ));
+                candidates.push(Candidate {
+                    from: record.from,
+                    to: dir.clone(),
+                    fingerprint: stamp,
+                });
+            }
+            Err(err) => lines.push(format!("跳过  {}    {}", it.path.display(), err)),
+        }
+    }
+    let summary = format!(
+        "拟移动 {} 项，跳过 {} 项。未匹配规则的项目保留。\n\n{}",
+        candidates.len(),
+        lines.len() - candidates.len(),
+        lines.join("\n")
+    );
+    (candidates, summary)
+}
+#[test]
+fn existing_preview_does_not_move_or_overwrite() {
+    let root = std::env::temp_dir().join(format!("rf-existing-{}-{}", now(), std::process::id()));
+    let desk = root.join("desktop");
+    let dest = root.join("archived");
+    fs::create_dir_all(&desk).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    let mut s = Settings::default();
+    s.move_to.insert("资料".into(), dest.clone());
+    let items: Vec<_> = ["report.txt", "conflict.txt", "tool.lnk"]
+        .iter()
+        .map(|k| {
+            let path = desk.join(k);
+            fs::write(&path, "test").unwrap();
+            Item {
+                path,
+                score: 100,
+                group: "资料".into(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    fs::write(dest.join("conflict.txt"), "original").unwrap();
+    let (mut plan, _) = preview_existing(&desk, &s, &items);
+    assert_eq!(plan.len(), 1);
+    assert!(desk.join("report.txt").exists());
+    fs::write(desk.join("report.txt"), "content changed").unwrap();
+    assert!(auto_commit(plan.pop().unwrap(), &desk, &root).is_err());
+    assert_eq!(
+        fs::read_to_string(dest.join("conflict.txt")).unwrap(),
+        "original"
+    );
 }

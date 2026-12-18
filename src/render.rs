@@ -458,11 +458,7 @@ impl Canvas {
                     if monochrome { hi } else { 0xffffff },
                 );
             }
-            let label = if f.ordinary() || f.portal.is_some() {
-                f.group()
-            } else {
-                &f.title
-            };
+            let label = f.label();
             let available = w - 3 * b - px(50);
             let mut title_width = available;
             if (f.ordinary() || f.portal.is_some()) && !folded {

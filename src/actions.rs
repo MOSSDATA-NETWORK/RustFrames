@@ -16,7 +16,7 @@ pub(super) unsafe fn sub(m: HMENU, label: &str) -> HMENU {
 unsafe fn sep(m: HMENU) {
     AppendMenuW(m, MF_SEPARATOR, 0, null());
 }
-fn startup(enable: Option<bool>) -> bool {
+pub(super) fn startup(enable: Option<bool>) -> bool {
     unsafe {
         let mut k = null_mut();
         let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -99,7 +99,14 @@ impl App {
             }
             sep(main);
         }
-        add(main, 325, "RustFrames 设置中心…", false);
+        add(main, 325, "选项（设置中心）…", false);
+        add(main, 360, "立即整理桌面并隐藏原图标", false);
+        add(main, 39, "桌面整理规则…", false);
+        add(main, 361, "自动整理桌面", self.s.organize);
+        if self.s.hide_icons || self.s.organize {
+            add(main, 362, "恢复 Windows 桌面", false);
+        }
+        sep(main);
         if self.pages > 1 {
             add(
                 main,
@@ -108,11 +115,19 @@ impl App {
                 false,
             )
         }
+        let search_label = format!(
+            "搜索项目    {}",
+            if self.s.hotkeys {
+                self.s.bindings[1].as_str()
+            } else {
+                ""
+            }
+        );
         add(
             main,
             6,
             if self.query.is_empty() {
-                "搜索项目    Ctrl+Alt+S"
+                &search_label
             } else {
                 "清空搜索结果"
             },
@@ -122,7 +137,19 @@ impl App {
         add(main, 20, "新建分区…", false);
         add(main, 25, "映射目录…", false);
         if let Some(f) = f {
-            let local = sub(main, &format!("分区 · {}", f.title));
+            let local = sub(main, &format!("分区 · {}", f.label()));
+            add(local, 36, "重命名分区…    Ctrl + 单击标题", false);
+            if let Some(p) = &f.portal {
+                let mapped = sub(main, "映射文件夹");
+                add(mapped, 365, "在资源管理器中打开", false);
+                if f.portal_home.as_ref().is_some_and(|root| p != root) {
+                    add(mapped, 366, "返回上一级", false);
+                    add(mapped, 367, "返回根目录", false);
+                }
+                add(mapped, 368, "按扩展名筛选…", !f.portal_filter.is_empty());
+                add(mapped, 369, "文件夹优先", f.folders_first);
+                add(mapped, 370, "倒序显示", f.descending);
+            }
             add(local, 8, "锁定位置", f.locked);
             add(local, 9, "折叠", f.collapsed);
             add(local, 10, "隐藏此分区", false);
@@ -182,7 +209,7 @@ impl App {
                 2000 + j,
                 &format!(
                     "{}{}",
-                    fr.title,
+                    fr.label(),
                     if fr.hidden {
                         " · 显示"
                     } else {
@@ -196,7 +223,9 @@ impl App {
         let org = sub(main, "智能整理");
         add(org, 310, "自动监听桌面和映射目录", self.s.watch);
         add(org, 39, "规则编辑与确认…", false);
-        add(org, 32, "自动移动设置…", !self.s.move_to.is_empty());
+        add(org, 32, "移动目标目录…", !self.s.move_to.is_empty());
+        add(org, 31, "整理已有文件和文件夹（预览）…", false);
+        add(org, 364, "自动移动新增项目", self.s.auto_move);
         add(org, 21, "编辑分类规则…", false);
         add(org, 28, "预览分类清单…", false);
         add(org, 311, "撤销实际移动…", false);
@@ -252,7 +281,19 @@ impl App {
         add(settings, 321, "关于 RustFrames", false);
         sep(main);
         add(main, 322, "撤销上次设置或拖动", false);
-        add(main, 323, "显示 / 隐藏    Ctrl+Alt+F", false);
+        add(
+            main,
+            323,
+            &format!(
+                "显示 / 隐藏    {}",
+                if self.s.hotkeys {
+                    self.s.bindings[0].as_str()
+                } else {
+                    ""
+                }
+            ),
+            false,
+        );
         add(main, 324, "退出", false);
         let pt = pointer();
         SetForegroundWindow(self.hub);
@@ -267,7 +308,43 @@ impl App {
         ) as usize;
         DestroyMenu(main);
         post(self.hub, WM_NULL, 0, 0);
+        self.command(id, idx, item, &backups)
+    }
+    pub(super) unsafe fn command(
+        &mut self,
+        id: usize,
+        idx: usize,
+        item: Option<usize>,
+        backups: &[PathBuf],
+    ) {
+        let l = &self.s.layout;
+        let f = l.frames.get(idx);
         match id {
+            365..=368 => {
+                let Some(f) = f else {
+                    return;
+                };
+                let Some(p) = &f.portal else { return };
+                match id {
+                    365 => open(p),
+                    366 => {
+                        if let Some(up) = p.parent() {
+                            self.navigate(idx, up.to_owned())
+                        }
+                    }
+                    367 => {
+                        if let Some(root) = &f.portal_home {
+                            self.navigate(idx, root.clone())
+                        }
+                    }
+                    _ => self.edit(40, idx, None),
+                }
+                return;
+            }
+            360..=362 => {
+                self.organize_desktop(id == 360 || id == 361 && !self.s.organize);
+                return;
+            }
             #[cfg(feature = "pro")]
             5000..=5200 => {
                 self.widget_action(id);
@@ -308,7 +385,23 @@ impl App {
                 }
                 return;
             }
-            20..=30 | 32..=35 | 37 | 38 => {
+            364 => {
+                if self.s.move_to.is_empty() {
+                    self.edit(32, usize::MAX, None);
+                    return;
+                }
+                if self.s.auto_move
+                    || yes("开启后，符合移动规则的新文件及文件夹将从个人桌面移动到指定目录。继续？")
+                {
+                    self.s.auto_move ^= true;
+                    if self.s.auto_move {
+                        self.s.watch = true;
+                    }
+                    self.changed();
+                }
+                return;
+            }
+            20..=38 => {
                 self.edit(
                     id as _,
                     if id == 24 && !f.is_some_and(|a| a.note.is_some()) {
@@ -340,13 +433,9 @@ impl App {
                 return;
             }
             330 => {
-                let on = !self.s.hide_icons;
-                if let Err(e) = shell::icons(on) {
-                    message(&e)
-                } else {
-                    self.s.hide_icons = on;
-                    self.save()
-                }
+                self.s.hide_icons = !self.s.hide_icons;
+                self.sync_icons();
+                self.save();
                 return;
             }
             317 => {
@@ -379,8 +468,10 @@ impl App {
                             self.checkpoint();
                             let mut restored = s;
                             restored.move_to.clear();
+                            restored.auto_move = false;
                             restored.hide_icons = self.s.hide_icons;
                             self.s = restored;
+                            self.register_keys();
                             #[cfg(feature = "pro")]
                             {
                                 self.pro.active.clear();
@@ -399,7 +490,14 @@ impl App {
             }
             322 => {
                 if let Some(before) = self.undo.pop() {
+                    let keys =
+                        before.hotkeys != self.s.hotkeys || before.bindings != self.s.bindings;
+                    let may_move = self.s.auto_move && self.s.move_to == before.move_to;
                     self.s = before;
+                    self.s.auto_move &= may_move;
+                    if keys {
+                        self.register_keys();
+                    }
                     self.changed()
                 } else {
                     message("没有可撤销的布局更改。")
@@ -415,7 +513,7 @@ impl App {
                 return;
             }
             325 => {
-                self.panel_action(0);
+                self.show_options();
                 return;
             }
             326 => {
@@ -454,6 +552,8 @@ impl App {
                     }
                 }
             }
+            369 => l.frames[idx].folders_first ^= true,
+            370 => l.frames[idx].descending ^= true,
             8 => l.frames[idx].locked ^= true,
             9 => l.frames[idx].collapsed ^= true,
             10 => l.frames[idx].hidden = true,
@@ -572,7 +672,17 @@ impl App {
                 "搜索所有分区（留空清除）。确认后选择项目直接打开。",
                 self.query.clone(),
             ),
+            40 => (
+                "扩展名筛选，例如 *.doc*;*.pdf。留空显示全部，始终保留文件夹。",
+                f.map(|f| f.portal_filter.clone()).unwrap_or_default(),
+            ),
+            41 => ("布局快照名称（包含分区、标签和桌面位置）", String::new()),
             20 => ("新分区名称", String::new()),
+            36 => (
+                "分区标题（不改变分类规则）",
+                f.map(|f| f.caption.clone().unwrap_or_else(|| f.title.clone()))
+                    .unwrap_or_default(),
+            ),
             21 => (
                 "每行一条，按顺序匹配。例：dir:项目 => 工作资料    ext:pdf => 阅读",
                 self.s.rules.clone(),
@@ -614,8 +724,24 @@ impl App {
             ),
             33 => ("折射强度 0–20，0 关闭壁纸采样。", l.blur.to_string()),
             34 => ("输入导出的 .theme.json 文件路径", String::new()),
+            31 => {
+                if self.smoke {
+                    return;
+                }
+                if self.s.move_to.is_empty() {
+                    message("请先在「配置与规则」中设置移动目标目录。");
+                    return;
+                }
+                let Some(d) = known(16) else {
+                    message("个人桌面不可用");
+                    return;
+                };
+                let (plans, result) = moves::preview_existing(&d, &self.s, &self.items);
+                self.pending_moves = plans;
+                ("已有项目移动预览。确认后还会询问，取消不移动文件。", result)
+            }
             32 => (
-                "仅移动新建的个人桌面项目。每行 分区名称 => 同盘目标目录。清空关闭。",
+                "每行 分区名称 => 同盘目标目录。保存后可预览已有项目。新增项目自动移动需另行启用。",
                 self.s
                     .move_to
                     .iter()
@@ -638,7 +764,7 @@ impl App {
             ),
             _ => return,
         };
-        let multi = matches!(kind, 32 | 21 | 24 | 28 | 37);
+        let multi = matches!(kind, 31 | 32 | 21 | 24 | 28 | 37);
         let area = super::desktop::work(&rect_of(self.hub));
         let ww = 620;
         let hh = if multi { 440 } else { 202 };
@@ -685,7 +811,11 @@ impl App {
                 } else {
                     ES_AUTOHSCROLL as u32
                 }
-                | if kind == 28 { ES_READONLY as u32 } else { 0 },
+                | if matches!(kind, 28 | 31) {
+                    ES_READONLY as u32
+                } else {
+                    0
+                },
             18,
             52,
             570,
@@ -714,11 +844,6 @@ impl App {
             {
                 self.rule_event(w & 65535)
             }
-            WM_COMMAND
-                if self.editor.as_ref().is_some_and(|e| e.kind == 0) && (w & 65535) >= 10 =>
-            {
-                post(self.hub, PANEL, w & 65535, 0)
-            }
             WM_COMMAND if matches!(w & 65535, 1 | 2) => {
                 post(self.hub, EDIT_DONE, ((w & 65535) == 1) as _, 0)
             }
@@ -729,6 +854,32 @@ impl App {
     }
     pub unsafe fn finish(&mut self, ok: bool) {
         let Some(e) = self.editor.take() else { return };
+        if e.kind == 31 {
+            DestroyWindow(e.hw);
+            let plans = std::mem::take(&mut self.pending_moves);
+            if !ok || plans.is_empty() || self.smoke {
+                return;
+            }
+            let Some(d) = known(16) else { return };
+            if !yes(&format!(
+                "确认实际移动预览中的 {} 项？文件夹包含全部内容。可从托盘逐项撤销。",
+                plans.len()
+            )) {
+                return;
+            }
+            let mut done = 0;
+            for plan in plans {
+                if let Err(err) = moves::auto_commit(plan, &d, &home()) {
+                    message(&format!("已移动 {done} 项，后续移动已停止。{err}"));
+                    self.request();
+                    return;
+                }
+                done += 1;
+            }
+            message(&format!("已移动 {done} 项。"));
+            self.request();
+            return;
+        }
         if e.kind == 39 {
             DestroyWindow(e.hw);
             let draft = std::mem::take(&mut self.draft);
@@ -746,10 +897,11 @@ impl App {
         let s = value.trim();
         let j = e.index;
         if !ok || e.kind == 28 || e.kind == 0 {
+            self.drawing.pending = None;
             DestroyWindow(e.hw);
             return;
         }
-        if matches!(e.kind, 22 | 26 | 29) || e.kind == 24 && j != usize::MAX {
+        if matches!(e.kind, 22 | 26 | 29 | 36 | 40) || e.kind == 24 && j != usize::MAX {
             if j >= self.s.layout.frames.len() {
                 DestroyWindow(e.hw);
                 return;
@@ -813,6 +965,13 @@ impl App {
                 if self.undo.len() >= 24 {
                     self.undo.remove(0);
                 }
+                if let Some(pos) = self.drawing.pending.take() {
+                    if self.s.layout.frames.len() > before.layout.frames.len() {
+                        if let Some(f) = self.s.layout.frames.last_mut() {
+                            f.pos = Some(pos);
+                        }
+                    }
+                }
                 self.undo.push(before);
                 self.changed()
             }
@@ -820,12 +979,31 @@ impl App {
     }
     fn apply_edit(&mut self, kind: u32, j: usize, s: &str) -> Result<(), String> {
         let l = &mut self.s.layout;
-        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37 | 32) {
+        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37 | 32 | 40) {
             return Err("请输入内容".into());
         }
         match kind {
+            41 => {
+                if self.s.snapshots.contains_key(s) && !yes("已有同名快照，是否更新？")
+                {
+                    return Err("未更新快照".into());
+                }
+                self.s
+                    .snapshots
+                    .insert(s.into(), (l.clone(), self.s.organize));
+            }
+            40 => {
+                l.frames[j].portal_filter = s.into();
+            }
+            36 => {
+                l.frames[j].caption = Some(s.into());
+            }
             20 => {
                 l.ensure(s);
+                if let Some(f) = l.frames.iter_mut().find(|f| f.title == s) {
+                    f.generated = false;
+                    f.hidden = false;
+                }
                 self.s.ignored.retain(|n| n != s);
             }
             33 => l.blur = s.parse::<u8>().map_err(|_| "请输入 0 到 20")?.min(20),
@@ -844,11 +1022,8 @@ impl App {
                     }
                     routes.insert(group.trim().to_owned(), dest);
                 }
-                if !routes.is_empty()&&!yes("开启自动移动后，匹配的新资料会从个人桌面移动到指定目录。程序、链接和占用中的项目将跳过。请确认已备份，并避免长时间暂停的复制操作。继续？"){return Err("未更改自动移动设置".into())}
+                self.s.auto_move = false;
                 self.s.move_to = routes;
-                if !self.s.move_to.is_empty() {
-                    self.s.watch = true
-                }
             }
             21 => {
                 parse_rules(s)?;
@@ -977,6 +1152,9 @@ fn import_rules(p: &Path) -> Result<String, String> {
             if !e.is_empty() && !matches!(e, "*" | "*.*") {
                 parts.push(format!("ext:{}", e.trim_start_matches(['*', '.'])))
             }
+            if matches!(e, "*" | "*.*") {
+                parts.push("ext:*".into());
+            }
             if !name.is_empty() {
                 parts.push(format!("name:{name}"))
             }
@@ -991,196 +1169,6 @@ fn import_rules(p: &Path) -> Result<String, String> {
     let result = rules.join("\n");
     parse_rules(&result)?;
     Ok(result)
-}
-
-impl App {
-    pub unsafe fn panel_action(&mut self, id: usize) {
-        if let Some(e) = self.editor.as_ref() {
-            if id == 0 || e.kind != 0 {
-                SetForegroundWindow(e.hw);
-                return;
-            }
-            DestroyWindow(e.hw);
-            self.editor = None;
-        }
-        match id {
-            0 => {
-                let r = desktop::work(&rect_of(self.hub));
-                let dpi = GetDpiForSystem() as f32 / 96.;
-                let factor = dpi
-                    .min((r.right - r.left) as f32 / 720.)
-                    .min((r.bottom - r.top) as f32 / 530.);
-                let px = |v: i32| (v as f32 * factor) as i32;
-                let hw = CreateWindowExW(
-                    WS_EX_APPWINDOW,
-                    wide(ECLASS).as_ptr(),
-                    wide(format!("{NAME}   /   设置中心")).as_ptr(),
-                    WS_CAPTION | WS_SYSMENU,
-                    (r.left + r.right - px(700)) / 2,
-                    (r.top + r.bottom - px(505)) / 2,
-                    px(700),
-                    px(505),
-                    null_mut(),
-                    null_mut(),
-                    instance(),
-                    null(),
-                );
-                let ctrl = |label: &str, x, y, w, h, id: usize| {
-                    let kind = if id == 0 { "STATIC" } else { "BUTTON" };
-                    let c = CreateWindowExW(
-                        0,
-                        wide(kind).as_ptr(),
-                        wide(label).as_ptr(),
-                        WS_CHILD | WS_VISIBLE,
-                        px(x),
-                        px(y),
-                        px(w),
-                        px(h),
-                        hw,
-                        id as _,
-                        instance(),
-                        null(),
-                    );
-                    SendMessageW(c, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as _, 1);
-                };
-                let l = &self.s.layout;
-                ctrl(
-                    &format!(
-                        "{}     /     {} 个分区     ·     {} 个项目     ·     第 {} / {} 页",
-                        NAME,
-                        l.frames.len(),
-                        self.items.len(),
-                        self.page + 1,
-                        self.pages
-                    ),
-                    22,
-                    20,
-                    636,
-                    24,
-                    0,
-                );
-                ctrl("外观与布局", 22, 63, 200, 24, 0);
-                for (i, t) in ["微软原生", "极简玻璃", "液态玻璃", "模块卡片", "隐形侧栏"]
-                    .iter()
-                    .enumerate()
-                {
-                    ctrl(
-                        &format!("{}{}", if i == l.theme { "✓  " } else { "" }, t),
-                        22 + i as i32 * 130,
-                        90,
-                        122,
-                        48,
-                        100 + i,
-                    );
-                }
-                ctrl("桌面整理", 22, 160, 240, 22, 0);
-                for (i, (text, cmd)) in [
-                    ("新建分区", 20),
-                    ("映射文件夹", 25),
-                    ("搜索项目", 19),
-                    ("重排分区", 40),
-                    ("分类规则", 21),
-                    ("分类预览", 28),
-                    (
-                        if self.s.watch {
-                            "监听  ·  开"
-                        } else {
-                            "监听  ·  关"
-                        },
-                        41,
-                    ),
-                    ("立即刷新", 42),
-                    ("调整外观", 27),
-                    (
-                        if l.auto_hide {
-                            "自动折叠  ·  开"
-                        } else {
-                            "自动折叠  ·  关"
-                        },
-                        43,
-                    ),
-                    ("配置目录", 44),
-                    ("撤销布局更改", 45),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    ctrl(
-                        text,
-                        22 + (i % 4) as i32 * 163,
-                        190 + (i / 4) as i32 * 53,
-                        154,
-                        43,
-                        *cmd,
-                    );
-                }
-                if cfg!(feature = "pro") {
-                    for (i, (text, cmd)) in [
-                        ("新建便签", 24),
-                        ("系统监控", 46),
-                        ("保存工作空间", 30),
-                        ("自动切换", 37),
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ctrl(text, 22 + i as i32 * 163, 349, 154, 43, *cmd);
-                    }
-                }
-                ctrl("Ctrl + Alt + F  显示或隐藏     /     Ctrl + Alt + S  搜索     /     右键分区查看更多操作",22,412,646,38,0);
-                self.editor = Some(Editor {
-                    hw,
-                    edit: hw,
-                    index: 0,
-                    kind: 0,
-                    path: PathBuf::new(),
-                });
-                ShowWindow(hw, SW_SHOW);
-                SetForegroundWindow(hw);
-            }
-            21 | 28 => self.organizer(),
-            19..=30 | 37 => self.edit(id as _, usize::MAX, None),
-            42 => {
-                self.request();
-                self.panel_action(0)
-            }
-            44 => open(home()),
-            45 => {
-                if let Some(old) = self.undo.pop() {
-                    self.s = old;
-                    self.changed()
-                }
-            }
-            _ => {
-                self.checkpoint();
-                let l = &mut self.s.layout;
-                match id {
-                    100..=104 => {
-                        l.theme = id - 100;
-                        for f in &mut l.frames {
-                            f.theme = None;
-                            f.tint = None
-                        }
-                    }
-                    40 => {
-                        for f in &mut l.frames {
-                            f.pos = None
-                        }
-                    }
-                    41 => self.s.watch ^= true,
-                    43 => l.auto_hide ^= true,
-                    46 if cfg!(feature = "pro") => {
-                        let mut f = Frame::new("系统状态");
-                        f.meter = true;
-                        l.frames.push(f)
-                    }
-                    _ => return,
-                }
-                self.changed();
-                self.panel_action(0)
-            }
-        }
-    }
 }
 
 #[test]

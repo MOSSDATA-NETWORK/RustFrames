@@ -4,6 +4,7 @@ mod classify;
 mod exercise;
 mod import;
 mod model;
+mod options;
 mod organizer;
 use organizer::Draft;
 mod render;
@@ -45,6 +46,7 @@ use windows_sys::Win32::UI::Accessibility::*;
 mod actions;
 mod appearance;
 mod desktop;
+mod drawing;
 #[cfg(feature = "pro")]
 mod markdown;
 #[cfg(feature = "pro")]
@@ -225,8 +227,13 @@ struct App {
     tx: mpsc::Sender<(usize, Settings)>,
     rx: mpsc::Receiver<(usize, Vec<Item>, Vec<moves::Candidate>, bool)>,
     generation: usize,
+    dot: HWND,
+    drawing: drawing::Drawing,
     drag: Option<(usize, usize, POINT)>,
     editor: Option<Editor>,
+    options: Option<options::Options>,
+    scanned: bool,
+    pending_moves: Vec<moves::Candidate>,
     query: String,
     hidden: bool,
     accent: u32,
@@ -265,15 +272,10 @@ impl App {
         }
     }
     fn changed(&mut self) {
-        if !self.smoke {
-            unsafe {
-                if let Err(e) = shell::icons(self.s.hide_icons) {
-                    self.s.hide_icons = false;
-                    message(&e)
-                }
-            }
-        }
         self.page = 0;
+        unsafe {
+            self.update_drawing();
+        }
         #[cfg(feature = "pro")]
         if !self.pro.active.is_empty() {
             self.s
@@ -322,18 +324,17 @@ impl App {
                 ReleaseCapture();
             }
         }
-        let before = self.s.layout.frames.len();
-        for i in &items {
-            if !self.s.ignored.contains(&i.group) {
-                self.s.layout.ensure(&i.group)
-            }
-        }
+        self.scanned = true;
+        let updated = options::sync_frames(&mut self.s, &items);
         self.items = items;
         self.filter();
-        if self.s.layout.frames.len() != before {
+        if updated {
             self.save();
             post(self.hub, REBUILD, 0, 0)
+        } else {
+            self.sync_icons()
         }
+        unsafe { self.scan_status() }
     }
     fn filter(&mut self) {
         for v in &mut self.views {
@@ -345,12 +346,23 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(_, i)| {
-                    i.group == f.group()
+                    options::included(&self.s, i)
+                        && i.group == f.group()
                         && i.portal == f.portal.is_some()
+                        && portal_accept(f, i)
+                        && (!i.portal || i.path.parent() == f.portal.as_deref())
                         && i.title.to_lowercase().contains(&self.query)
                 })
                 .map(|(i, _)| i)
                 .collect();
+            if f.portal.is_some() {
+                if f.descending {
+                    v.indices.reverse();
+                }
+                if f.folders_first {
+                    v.indices.sort_by_key(|&n| !self.items[n].dir);
+                }
+            }
             v.hover = None;
             v.control = None;
             v.start = 0;
@@ -366,13 +378,14 @@ impl App {
             data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             data.uCallbackMessage = TRAY;
             data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
-            let tip = wide(format!("{NAME} · 右键设置，双击显示或隐藏"));
+            let tip = wide(format!("{NAME} · 右键设置，双击打开选项"));
             data.szTip[..tip.len()].copy_from_slice(&tip);
             Shell_NotifyIconW(action, &data);
         }
     }
     fn toggle(&mut self) {
         self.hidden = !self.hidden;
+        self.sync_icons();
         for v in &mut self.views {
             if self.hidden {
                 v.canvas = None;
@@ -394,13 +407,16 @@ impl App {
     }
     unsafe fn shutdown(&mut self) {
         self.shutdown = true;
+        self.close_options();
+        self.stop_drawing();
+        self.update_restore_dot(false);
         self.clear_guides();
         if !self.smoke {
             let _ = shell::icons(false);
         }
         self.save();
         self.tray(NIM_DELETE);
-        for n in 1..=2 {
+        for n in 1..=3 {
             UnregisterHotKey(self.hub, n);
         }
         for v in self.views.drain(..) {
@@ -466,7 +482,7 @@ impl App {
                     }
                 }
             }
-            PANEL => self.panel_action(w),
+            PANEL => self.show_options(),
             SHOW => self.toggle(),
             SEARCH => self.search(),
             CLI => {
@@ -482,6 +498,7 @@ impl App {
                 self.request();
                 post(self.hub, REBUILD, 0, 0);
             }
+            WM_TIMER if w == 32 => self.drawing_tick(),
             WM_TIMER if w == 26 => {
                 KillTimer(self.hub, 26);
                 self.request()
@@ -497,9 +514,6 @@ impl App {
                 self.s.last_display = to.clone();
                 self.topology = to;
                 self.save();
-                if !self.smoke && self.s.hide_icons {
-                    let _ = shell::icons(true);
-                }
                 self.rebuild();
             }
             WM_TIMER if w == 22 => {
@@ -514,16 +528,22 @@ impl App {
                     self.failed = true
                 }
                 if self.s.layout.theme == 1 {
-                    self.panel_action(0);
-                    if self.editor.as_ref().is_none_or(|e| e.hw.is_null()) {
+                    self.show_options();
+                    if self.options.as_ref().is_none_or(|e| {
+                        e.hw.is_null()
+                            || IsWindowVisible(e.hw) == 0
+                            || IsWindowVisible(GetDlgItem(e.hw, 360)) == 0
+                    }) {
                         self.failed = true
                     }
-                    self.finish(false);
                     self.toggle();
                     if self.views.iter().any(|v| v.canvas.is_some()) {
                         self.failed = true;
                     }
                     self.toggle();
+                }
+                if self.s.layout.theme == 2 {
+                    self.close_options();
                 }
                 #[cfg(feature = "pro")]
                 if self.s.layout.theme == 2 {
@@ -542,9 +562,10 @@ impl App {
                 }
             }
             TRAY if l as u32 == WM_RBUTTONUP => self.menu(usize::MAX, None),
-            TRAY if l as u32 == WM_LBUTTONDBLCLK => self.toggle(),
+            TRAY if l as u32 == WM_LBUTTONDBLCLK => self.show_options(),
             WM_HOTKEY if w == 1 => self.toggle(),
             WM_HOTKEY if w == 2 => self.search(),
+            WM_HOTKEY if w == 3 => self.show_options(),
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE
                 if w == SPI_SETDESKWALLPAPER as usize
                     || self.g.prefs != desktop::DisplayPrefs::read() =>
@@ -568,6 +589,14 @@ impl App {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize {
+    if m == WM_DRAWITEM && w != 0 && l != 0 {
+        return options::draw_item(l);
+    }
+    if matches!(m, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) && w != 0 {
+        SetBkColor(w as _, GetSysColor(COLOR_WINDOW));
+        SetTextColor(w as _, GetSysColor(COLOR_WINDOWTEXT));
+        return GetSysColorBrush(COLOR_WINDOW) as _;
+    }
     let result = APP.with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else {
             // A menu runs a nested message loop. Defer scan delivery until it closes.
@@ -580,8 +609,13 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize 
         if a.shutdown {
             return None;
         }
+        if hwnd == a.dot {
+            return a.dot_event(m);
+        }
         if hwnd == a.hub {
             a.hub_event(m, w, l)
+        } else if a.options.as_ref().is_some_and(|o| o.hw == hwnd) {
+            a.options_event(m, w)
         } else if a.editor.as_ref().is_some_and(|e| e.hw == hwnd) {
             a.editor_event(m, w)
         } else {
@@ -593,6 +627,38 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize 
 }
 unsafe fn start() -> Result<i32, String> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "--check-desktop") {
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
+        let mut s = Settings::default();
+        let dirs = roots(&s);
+        let readable = dirs.iter().filter(|d| fs::read_dir(d).is_ok()).count();
+        let items = scan(&s, &mut Cache::default());
+        let before = s.layout.frames.len();
+        s.organize = true;
+        options::sync_frames(&mut s, &items);
+        let matched = items
+            .iter()
+            .filter(|i| {
+                s.layout
+                    .frames
+                    .iter()
+                    .filter(|f| f.group() == i.group && f.portal.is_some() == i.portal)
+                    .count()
+                    == 1
+            })
+            .count();
+        let report = serde_json::json!({"roots":dirs.len(),"readable":readable,"items":items.len(),"directories":items.iter().filter(|x|x.dir).count(),"initial_frames":before,"organized_frames":s.layout.frames.len(),"assigned_once":matched,"explorer_list":shell::icon_list().is_some()});
+        CoUninitialize();
+        let file = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_extension("desktop-check.json");
+        atomic(&file, report.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(if matched == items.len() && readable > 0 && before == 0 {
+            0
+        } else {
+            2
+        });
+    }
     if args.get(1).is_some_and(|s| s == "--check-shell") {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
         let status = if shell::topology().is_empty() {
@@ -602,6 +668,8 @@ unsafe fn start() -> Result<i32, String> {
             .is_err()
         {
             4
+        } else if shell::icon_list().is_none() {
+            6
         } else if shell::anchor() == HWND_BOTTOM {
             5
         } else {
@@ -640,6 +708,15 @@ unsafe fn start() -> Result<i32, String> {
     } else {
         Settings::default()
     };
+    let setup = !smoke
+        && (!s.setup_done
+            || (!s.organize && s.layout.frames.iter().all(|f| f.generated || f.hidden)));
+    if setup {
+        s.setup_done = true;
+    }
+    if smoke {
+        s.organize = true
+    }
     let topology = shell::topology();
     let last = s.last_display.clone();
     if !last.is_empty() && last != topology {
@@ -728,7 +805,12 @@ unsafe fn start() -> Result<i32, String> {
         tx,
         rx,
         editor: None,
+        options: None,
+        scanned: false,
+        pending_moves: vec![],
         query: String::new(),
+        dot: null_mut(),
+        drawing: Default::default(),
         drag: None,
         hidden: false,
         taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
@@ -743,13 +825,13 @@ unsafe fn start() -> Result<i32, String> {
     if !smoke {
         a.tray(NIM_ADD);
         a.save();
-        if let Err(e) = shell::icons(a.s.hide_icons) {
-            message(&format!("图标管理失败：{e}"))
+        if !a.s.hide_icons {
+            let _ = shell::icons(false);
         }
         a.watch();
         a.request();
-        RegisterHotKey(hub, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'F' as _);
-        RegisterHotKey(hub, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'S' as _);
+        a.register_keys();
+        a.update_drawing();
         #[cfg(feature = "pro")]
         {
             a.pro.widgets.reload();
@@ -817,8 +899,14 @@ unsafe fn start() -> Result<i32, String> {
         )
     };
     post(hub, REBUILD, 0, 0);
+    if setup {
+        post(hub, PANEL, 0, 0);
+    }
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        if options::keyboard(&msg) {
+            continue;
+        }
         if msg.message == WM_KEYDOWN && (msg.wParam == 27 || msg.wParam == 13) {
             let editor = APP.with(|c| {
                 c.borrow()
@@ -828,7 +916,7 @@ unsafe fn start() -> Result<i32, String> {
             if let Some((edit, kind)) = editor {
                 if edit == msg.hwnd
                     && (msg.wParam == 27
-                        || !matches!(kind, 21 | 24 | 28 | 37 | 39 | 32)
+                        || !matches!(kind, 21 | 24 | 28 | 37 | 39 | 32 | 31)
                         || GetKeyState(VK_CONTROL as i32) < 0)
                 {
                     post(hub, EDIT_DONE, (msg.wParam == 13) as _, 0);

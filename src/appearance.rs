@@ -123,6 +123,7 @@ impl App {
 fn no_private_theme_data() {
     let mut l = Layout::default();
     l.extra.push("secret".into());
+    l.ensure("笔记");
     l.frames[0].note = Some("secret".into());
     let theme = Theme::from(&l);
     assert!(!serde_json::to_string(&theme).unwrap().contains("secret"));

@@ -28,7 +28,7 @@ jobs:
           $name = 'RustFrames-${{ matrix.edition }}'
           New-Item -ItemType Directory -Path package
           Copy-Item target/release/rustframes.exe "package/$name.exe"
-          Copy-Item LICENSE,README.md,TESTING.md -Destination package
+          Copy-Item LICENSE,README.md,TESTING.md,PORTING.md -Destination package
           Copy-Item licenses package -Recurse
           foreach ($scenario in '--smoke-test','--exercise','--stress-test') {
             $process = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList $scenario -WindowStyle Hidden -PassThru

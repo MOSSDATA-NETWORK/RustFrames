@@ -17,11 +17,17 @@ pub const DEFAULTS: [&str; 3] = ["游戏", "办公", "文件夹"];
 #[derive(Clone, Serialize, Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct Frame {
+    pub generated: bool,
+    pub caption: Option<String>,
     pub title: String,
     pub tabs: Vec<String>,
     pub active: usize,
     pub pos: Option<[i32; 4]>,
     pub portal: Option<PathBuf>,
+    pub portal_home: Option<PathBuf>,
+    pub portal_filter: String,
+    pub folders_first: bool,
+    pub descending: bool,
     pub theme: Option<usize>,
     pub collapsed: bool,
     pub locked: bool,
@@ -38,6 +44,20 @@ impl Frame {
         Self {
             title: title.into(),
             ..Default::default()
+        }
+    }
+    pub fn label(&self) -> &str {
+        if let (Some(dir), Some(root)) = (&self.portal, &self.portal_home) {
+            if dir != root {
+                if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                    return name;
+                }
+            }
+        }
+        if self.active == 0 {
+            self.caption.as_deref().unwrap_or(&self.title)
+        } else {
+            self.group()
         }
     }
     pub fn group(&self) -> &str {
@@ -78,7 +98,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            frames: DEFAULTS.iter().map(|t| Frame::new(t)).collect(),
+            frames: Vec::new(),
             theme: 1,
             alpha: 230,
             icon: 40,
@@ -131,10 +151,20 @@ impl Layout {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub draw_frames: bool,
+    pub setup_done: bool,
+    pub organize: bool,
+    pub single_click: bool,
+    pub hotkeys: bool,
+    pub bindings: [String; 3],
+    pub snapshots: BTreeMap<String, (Layout, bool)>,
+    pub roll_delay: u32,
     pub layout: Layout,
     pub watch: bool,
+    pub auto_move: bool,
     pub move_to: BTreeMap<String, PathBuf>,
     pub hide_icons: bool,
+    pub show_dot: bool,
     pub last_display: String,
     pub displays: BTreeMap<String, Vec<(String, Option<[i32; 4]>)>>,
     pub disabled_plugins: Vec<String>,
@@ -149,9 +179,23 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            draw_frames: false,
+            setup_done: false,
+            organize: false,
+            single_click: false,
+            hotkeys: true,
+            bindings: [
+                "Ctrl+Alt+F".into(),
+                "Ctrl+Alt+S".into(),
+                "Ctrl+Alt+O".into(),
+            ],
+            snapshots: Default::default(),
+            roll_delay: 750,
             watch: true,
+            auto_move: false,
             move_to: Default::default(),
             hide_icons: false,
+            show_dot: false,
             last_display: String::new(),
             displays: Default::default(),
             disabled_plugins: vec![],
@@ -177,7 +221,30 @@ pub fn home() -> PathBuf {
     })
 }
 pub fn load(path: &Path) -> io::Result<Settings> {
-    let mut s: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    let raw: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let legacy = raw.get("organize").is_none();
+    let mut s: Settings = serde_json::from_value(raw)?;
+    if legacy {
+        // Keep old layouts intact. Empty, uncustomized RC2 starter groups
+        // are generated frames, not user-authored frames.
+        s.organize = s.hide_icons;
+        for f in &mut s.layout.frames {
+            if crate::classify::legacy_category(&f.title)
+                && f.ordinary()
+                && f.tabs.is_empty()
+                && f.pos.is_none()
+                && f.tint.is_none()
+                && f.theme.is_none()
+                && !f.locked
+                && !s.layout.manual.values().any(|g| g == &f.title)
+            {
+                f.generated = true;
+            }
+        }
+    }
+    for (l, _) in s.snapshots.values_mut() {
+        l.normalize()
+    }
     s.layout.normalize();
     for l in s.profiles.values_mut() {
         l.normalize()
@@ -266,8 +333,19 @@ mod tests {
         save(&d, &s).unwrap();
         save(&d, &s).unwrap();
         let t = load(&d.join("settings.json")).unwrap();
-        assert_eq!(t.layout.frames.len(), 4);
+        assert_eq!(t.layout.frames.len(), 1);
         assert_eq!(files(&d).len(), 2);
+    }
+    #[test]
+    fn preserves_rc2_manual_data_without_starting_automation() {
+        let file = std::env::temp_dir().join(format!("rf-old-{}.json", std::process::id()));
+        fs::write(&file,r#"{"layout":{"frames":[{"title":"文件夹"},{"title":"办公","tabs":["工作"]},{"title":"资料"},{"title":"图片"}],"manual":{"item":"图片"}},"move_to":{"文档":"D:/archive"}}"#).unwrap();
+        let s = load(&file).unwrap();
+        assert!(!s.auto_move && !s.organize && !s.setup_done);
+        assert!(s.layout.frames[0].generated);
+        assert!(!s.layout.frames[1..].iter().any(|f| f.generated));
+        assert_eq!(s.layout.manual.len(), 1);
+        assert_eq!(s.move_to.len(), 1);
     }
     #[test]
     fn bad_rule() {

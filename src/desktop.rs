@@ -131,13 +131,17 @@ impl App {
         let mut col = 0;
         let mut page = 0;
         let mut occupied = Vec::<[i32; 4]>::new();
-        for f in l.frames.iter().filter(|f| !f.hidden) {
+        for f in l
+            .frames
+            .iter()
+            .filter(|f| !f.hidden && (!f.generated || self.s.organize))
+        {
             if let Some(pos) = f.pos {
                 occupied.push(constrain(pos));
             }
         }
         for (index, f) in l.frames.iter().enumerate() {
-            if f.hidden {
+            if f.hidden || (f.generated && !self.s.organize) {
                 continue;
             }
             let t = f.theme.unwrap_or(l.theme);
@@ -210,7 +214,7 @@ impl App {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
                 wide(FCLASS).as_ptr(),
-                wide(format!("{} · {}", NAME, f.title)).as_ptr(),
+                wide(format!("{} · {}", NAME, f.label())).as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
                 x0,
                 y0,
@@ -282,14 +286,44 @@ impl App {
             return;
         }
         self.filter();
+        self.sync_icons();
+        self.scan_status();
         for v in &self.views {
             post(v.hw, DECORATE, 0, 0)
         }
     }
-    fn launch(&self, idx: usize) {
-        if let Some(i) = self.items.get(idx) {
-            open(&i.path)
+    fn launch(&mut self, idx: usize) {
+        let Some(i) = self.items.get(idx) else { return };
+        if i.portal && i.dir {
+            if let Some(k) = self
+                .s
+                .layout
+                .frames
+                .iter()
+                .position(|f| f.portal.is_some() && f.title == i.group)
+            {
+                self.navigate(k, i.path.clone());
+                return;
+            }
         }
+        open(&i.path)
+    }
+    pub(super) fn navigate(&mut self, k: usize, path: PathBuf) {
+        let Some(old) = self.s.layout.frames.get(k).and_then(|f| f.portal.clone()) else {
+            return;
+        };
+        if path == old {
+            return;
+        }
+        if !path.is_dir() {
+            message("该目录已不可用。");
+            return;
+        }
+        self.checkpoint();
+        let f = &mut self.s.layout.frames[k];
+        f.portal_home.get_or_insert(old);
+        f.portal = Some(path);
+        self.changed()
     }
     unsafe fn fold(&mut self, k: usize, folded: bool) {
         let v = &mut self.views[k];
@@ -437,6 +471,9 @@ impl App {
         ReleaseCapture();
         let pt = pointer();
         if (pt.x - origin.x).abs() + (pt.y - origin.y).abs() < 6 {
+            if self.s.single_click {
+                self.launch(item)
+            }
             return;
         }
         let Some(k) = self.views.iter().position(|v| v.hw == WindowFromPoint(pt)) else {
@@ -523,6 +560,7 @@ impl App {
                 if zone == HTCLIENT
                     && y - r.top < g.head
                     && x - r.left < g.w - 3 * g.head
+                    && GetKeyState(VK_CONTROL as i32) >= 0
                     && !f.locked
                     && !v.folded
                 {
@@ -595,7 +633,9 @@ impl App {
                 self.save();
             }
             WM_LBUTTONDOWN if p.y < g.head => {
-                if g.w <= g.px(60) && v.folded {
+                if GetKeyState(VK_CONTROL as i32) < 0 && p.x < g.w - 3 * g.head {
+                    self.edit(36, idx, None)
+                } else if g.w <= g.px(60) && v.folded {
                     self.fold(k, false)
                 } else if p.x >= g.w - g.head {
                     post(self.hub, MENU, idx, -1)
@@ -609,7 +649,13 @@ impl App {
                     if f.note.is_some() {
                         self.edit(24, idx, None)
                     } else if let Some(p) = &f.portal {
-                        open(p)
+                        if f.portal_home.as_ref().is_some_and(|root| p != root) {
+                            if let Some(up) = p.parent() {
+                                self.navigate(idx, up.to_owned())
+                            }
+                        } else {
+                            open(p)
+                        }
                     } else if f.widget.is_some() || f.meter {
                         post(self.hub, MENU, idx, -1)
                     } else if f.tabs.is_empty() {
@@ -647,7 +693,9 @@ impl App {
             WM_CAPTURECHANGED => self.drag = None,
             WM_LBUTTONDBLCLK => {
                 if let Some(n) = item {
-                    self.launch(n)
+                    if !self.s.single_click {
+                        self.launch(n)
+                    }
                 } else if f.note.is_some() {
                     self.edit(24, idx, None)
                 } else {
@@ -676,7 +724,7 @@ impl App {
                 self.views[k].control = None;
                 redraw(h);
                 if auto {
-                    SetTimer(h, 1, 750, None);
+                    SetTimer(h, 1, self.s.roll_delay.clamp(150, 5000), None);
                 }
             }
             WM_TIMER if w == 2 => return self.animate(k),

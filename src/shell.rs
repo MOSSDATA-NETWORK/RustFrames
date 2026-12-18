@@ -25,29 +25,94 @@ pub unsafe fn desktop_view() -> windows::core::Result<IFolderView2> {
     let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
     browser.QueryActiveShellView()?.cast()
 }
-// Only undo an icon state change that belongs to this running instance.
+// DesktopFramesPlus DesktopIconManager.GetDesktopListView. Never target an Explorer folder.
+pub unsafe fn icon_list() -> Option<HWND> {
+    for cls in ["Progman", "WorkerW"] {
+        let mut host = null_mut();
+        loop {
+            host = FindWindowExW(null_mut(), host, wide(cls).as_ptr(), null());
+            if host.is_null() {
+                break;
+            }
+            let view = FindWindowExW(host, null_mut(), wide("SHELLDLL_DefView").as_ptr(), null());
+            if view.is_null() {
+                continue;
+            }
+            let list = FindWindowExW(view, null_mut(), wide("SysListView32").as_ptr(), null());
+            if !list.is_null() {
+                return Some(list);
+            }
+        }
+    }
+    None
+}
+unsafe fn set_list_visibility(list: HWND, show: bool) -> Result<(), String> {
+    ShowWindow(list, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    if (IsWindowVisible(list) != 0) != show {
+        return Err("Explorer 未应用图标显示设置。".into());
+    }
+    Ok(())
+}
+// Only restore the same list view if this instance hid it. Keep RC2 marker recovery.
 pub unsafe fn icons(hide: bool) -> Result<(), String> {
     let marker = home().join("restore-icons");
     if !hide && !marker.exists() {
         return Ok(());
     }
-    let view = desktop_view().map_err(|e| e.to_string())?;
-    let mask = FWF_NOICONS.0 as u32;
-    let state = view.GetCurrentFolderFlags().map_err(|e| e.to_string())? & mask != 0;
-    if hide && (!state || marker.exists()) {
-        guard()?;
-    }
-    if hide && !state {
-        atomic(&marker, b"visible").map_err(|e| e.to_string())?
-    }
-    if hide != state {
-        view.SetCurrentFolderFlags(mask, if hide { mask } else { 0 })
+    let prior = fs::read_to_string(&marker).unwrap_or_default();
+    if prior == "visible" {
+        let view = desktop_view().map_err(|e| e.to_string())?;
+        let mask = FWF_NOICONS.0 as u32;
+        view.SetCurrentFolderFlags(mask, 0)
             .map_err(|e| e.to_string())?;
+        fs::remove_file(&marker).map_err(|e| e.to_string())?;
+        if !hide {
+            return Ok(());
+        }
     }
-    if !hide {
-        let _ = fs::remove_file(marker);
+    let list = icon_list().ok_or("未找到 Windows 桌面图标列表")?;
+    let tag = format!("list:{}", list as usize);
+    if hide {
+        if IsWindowVisible(list) == 0 {
+            if prior == tag {
+                guard()?;
+            }
+            return Ok(());
+        }
+        guard()?;
+        atomic(&marker, tag.as_bytes()).map_err(|e| e.to_string())?;
+        set_list_visibility(list, false)?;
+    } else {
+        if prior == tag {
+            set_list_visibility(list, true)?;
+        }
+        fs::remove_file(marker).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+#[test]
+fn visibility_on_private_window() {
+    unsafe {
+        let list = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            -10000,
+            -10000,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            instance(),
+            null(),
+        );
+        assert!(!list.is_null());
+        set_list_visibility(list, true).unwrap();
+        set_list_visibility(list, false).unwrap();
+        set_list_visibility(list, true).unwrap();
+        DestroyWindow(list);
+    }
 }
 pub unsafe fn anchor() -> HWND {
     let mut window = GetTopWindow(null_mut());
@@ -238,6 +303,7 @@ impl App {
 #[test]
 fn restore() {
     let mut s = Settings::default();
+    s.layout.ensure("桌面");
     s.layout.frames[0].pos = Some([2010, 0, 350, 100]);
     switch(&mut s, "two", "one");
     s.layout.frames[0].pos = None;
@@ -305,4 +371,85 @@ pub unsafe fn guard_wait(pid: u32) -> i32 {
     }
     CoUninitialize();
     4
+}
+
+// DesktopIconManager.ShowDot: expose a small restore button only while
+// RustFrames owns the change to the Explorer list view.
+impl App {
+    pub unsafe fn update_restore_dot(&mut self, show: bool) {
+        if !show || !self.s.show_dot || !home().join("restore-icons").exists() {
+            if !self.dot.is_null() {
+                DestroyWindow(self.dot);
+                self.dot = null_mut();
+            }
+            return;
+        }
+        let area = desktop::work(&rect_of(self.hub));
+        let d = (GetDpiForSystem() / 4).max(24) as i32;
+        if self.dot.is_null() {
+            self.dot = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wide(FCLASS).as_ptr(),
+                wide("恢复 Windows 桌面图标").as_ptr(),
+                WS_POPUP,
+                area.right - d - 10,
+                area.bottom - d - 10,
+                d,
+                d,
+                null_mut(),
+                null_mut(),
+                instance(),
+                null(),
+            );
+            if self.dot.is_null() {
+                return;
+            }
+            let region = CreateEllipticRgn(0, 0, d, d);
+            if SetWindowRgn(self.dot, region, 1) == 0 {
+                DeleteObject(region);
+            }
+        }
+        SetWindowPos(
+            self.dot,
+            anchor(),
+            area.right - d - 10,
+            area.bottom - d - 10,
+            d,
+            d,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+        redraw(self.dot)
+    }
+    pub unsafe fn dot_event(&mut self, m: u32) -> Option<isize> {
+        match m {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let dc = BeginPaint(self.dot, &mut ps);
+                let mut r: RECT = std::mem::zeroed();
+                GetClientRect(self.dot, &mut r);
+                FillRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+                SetBkMode(dc, TRANSPARENT as _);
+                SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+                DrawTextW(
+                    dc,
+                    wide("●").as_mut_ptr(),
+                    -1,
+                    &mut r,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                EndPaint(self.dot, &ps);
+            }
+            WM_LBUTTONUP => {
+                self.s.hide_icons = false;
+                self.sync_icons();
+                self.save();
+                if let Some(o) = &self.options {
+                    SendMessageW(GetDlgItem(o.hw, 203), BM_SETCHECK, 0, 0);
+                }
+            }
+            WM_RBUTTONUP => self.show_options(),
+            _ => return None,
+        }
+        Some(0)
+    }
 }

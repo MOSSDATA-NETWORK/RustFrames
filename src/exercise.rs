@@ -2,7 +2,7 @@
 use super::*;
 impl App {
     pub unsafe fn exercise(&mut self) {
-        if self.views.len() != 3 || self.painted == 0 {
+        if (self.step <= 5 && self.views.len() != 3) || self.painted == 0 {
             self.failed = true;
             self.shutdown();
             return;
@@ -42,7 +42,7 @@ impl App {
                     SetWindowTextW(e.edit, wide("临时分区").as_ptr());
                     self.finish(true);
                     let added = self.s.layout.frames.iter().any(|f| f.title == "临时分区");
-                    self.panel_action(45);
+                    self.command(322, usize::MAX, None, &[]);
                     added && self.s.layout.frames.len() == 3
                 } else {
                     false
@@ -87,9 +87,14 @@ impl App {
                 #[cfg(not(feature = "pro"))]
                 let ok = true;
                 self.s = Settings::default();
+                self.s.organize = true;
+                for name in DEFAULTS {
+                    self.s.layout.ensure(name);
+                }
                 self.rebuild();
                 ok
             }
+            5 => self.exercise_options(),
             _ => {
                 KillTimer(self.hub, 27);
                 self.shutdown();

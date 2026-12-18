@@ -95,6 +95,23 @@ const APPS:&[(&str,&str)]=&[
  ("AI 工具","chatgpt|claude|ollama|deepseek|豆包|copilot|lm studio|comfyui|codex"),
  ("系统工具","7-zip|7zfm|winrar|bandizip|everything|snipaste|sharex|powertoys|teamviewer|向日葵|todesk|rustdesk|远程桌面|geek.exe")
 ];
+pub fn legacy_category(name: &str) -> bool {
+    APPS.iter().any(|(title, _)| name == *title)
+        || DEFAULTS.contains(&name)
+        || matches!(
+            name,
+            "图片"
+                | "视频"
+                | "音频"
+                | "压缩包"
+                | "文档"
+                | "游戏平台"
+                | "网页"
+                | "待整理"
+                | "安装包"
+                | "疑似游戏"
+        )
+}
 fn builtin(name: &str, target: &str, ext: &str, dir: bool) -> &'static str {
     if dir {
         return "文件夹";
@@ -190,6 +207,60 @@ fn advanced_dir(p: &Path) -> &'static str {
     }
     "文件夹"
 }
+pub fn portal_accept(f: &Frame, i: &Item) -> bool {
+    if !i.portal || i.dir || f.portal_filter.trim().is_empty() {
+        return true;
+    }
+    let e = ext(&i.path);
+    f.portal_filter
+        .split([',', ';', ' '])
+        .filter(|x| !x.is_empty())
+        .any(|x| {
+            let pat = x.to_lowercase();
+            let pat = pat
+                .strip_prefix("*.")
+                .unwrap_or(&pat)
+                .trim_start_matches('.');
+            extension_match(pat, &e)
+        })
+}
+fn extension_match(pattern: &str, ext: &str) -> bool {
+    let mut suffix = ext;
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    if !pattern.contains('*') {
+        return first == ext;
+    }
+    let Some(rest) = suffix.strip_prefix(first) else {
+        return false;
+    };
+    suffix = rest;
+    let last = parts.next_back().unwrap_or("");
+    let Some(rest) = suffix.strip_suffix(last) else {
+        return false;
+    };
+    suffix = rest;
+    for part in parts {
+        let Some((_, rest)) = suffix.split_once(part) else {
+            return false;
+        };
+        suffix = rest;
+    }
+    true
+}
+#[test]
+fn upstream_wildcard_extensions() {
+    for (p, e, ok) in [
+        ("doc*", "docx", true),
+        ("doc*", "doc", true),
+        ("doc", "docm", false),
+        ("doc*", "adoc", false),
+        ("*", "", true),
+        ("p*t*", "pptx", true),
+    ] {
+        assert_eq!(extension_match(p, e), ok);
+    }
+}
 pub fn classify(
     p: &Path,
     key: String,
@@ -230,7 +301,7 @@ pub fn classify(
         let matched = pattern.split('&').all(|k| {
             let k = k.trim();
             if let Some(v) = k.strip_prefix("ext:") {
-                !dir && v.trim_start_matches('.') == e
+                !dir && extension_match(v.trim_start_matches('.'), &e)
             } else if let Some(v) = k.strip_prefix("dir:") {
                 dir && (v == "*" || name.contains(v))
             } else if let Some(v) = k.strip_prefix("target:") {
