@@ -64,7 +64,7 @@ pub unsafe fn work(r: &RECT) -> RECT {
     GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mi);
     mi.rcWork
 }
-fn constrain(p: [i32; 4]) -> [i32; 4] {
+fn constrain(p: [i32; 4], dock: u8) -> [i32; 4] {
     let [x, y, w, h] = p;
     let r = RECT {
         left: x,
@@ -76,8 +76,16 @@ fn constrain(p: [i32; 4]) -> [i32; 4] {
     let w = w.clamp(240, (a.right - a.left).max(240));
     let h = h.clamp(88, (a.bottom - a.top).max(88));
     [
-        x.clamp(a.left, (a.right - w).max(a.left)),
-        y.clamp(a.top, (a.bottom - h).max(a.top)),
+        match dock {
+            1 => a.left,
+            2 => a.right - w,
+            _ => x.clamp(a.left, (a.right - w).max(a.left)),
+        },
+        match dock {
+            3 => a.top,
+            4 => a.bottom - h,
+            _ => y.clamp(a.top, (a.bottom - h).max(a.top)),
+        },
         w,
         h,
     ]
@@ -112,6 +120,7 @@ impl App {
             self.g.wall = None;
         }
         for v in self.views.drain(..) {
+            portal::revoke(v.hw);
             DestroyWindow(v.hw);
         }
         let l = &self.s.layout;
@@ -137,7 +146,7 @@ impl App {
             .filter(|f| !f.hidden && (!f.generated || self.s.organize))
         {
             if let Some(pos) = f.pos {
-                occupied.push(constrain(pos));
+                occupied.push(constrain(pos, f.dock));
             }
         }
         for (index, f) in l.frames.iter().enumerate() {
@@ -200,7 +209,7 @@ impl App {
                 occupied.push([x, y, w, row]);
             }
             let bento = [x, y, w, h];
-            let pos = constrain(f.pos.unwrap_or(bento));
+            let pos = constrain(f.pos.unwrap_or(bento), f.dock);
             if f.pos.is_none() {
                 y += row + gap;
                 col = col.max(w);
@@ -212,7 +221,7 @@ impl App {
             }
             let [x0, y0, ww, hh] = pos;
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
+                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 wide(FCLASS).as_ptr(),
                 wide(format!("{} · {}", NAME, f.label())).as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -229,7 +238,13 @@ impl App {
                 self.failed = true;
                 continue;
             }
-            DragAcceptFiles(hwnd, 1);
+            if f.ordinary() {
+                DragAcceptFiles(hwnd, 1)
+            } else if let Some(path) = f.portal.as_ref().filter(|_| f.shell_drop && !self.smoke) {
+                if portal::register(hwnd, path).is_err() {
+                    message("无法启用文件夹拖放。该映射仍为只读。")
+                }
+            }
             if folded {
                 SetWindowPos(
                     hwnd,
@@ -382,6 +397,7 @@ impl App {
         let l = &self.s.layout;
         let gr = grid(h, l);
         if let Some(f) = l.frames.get(v.index).filter(|_| gr.w > 0 && gr.h > 0) {
+            let gr = gr.for_frame(f, l);
             let items = v
                 .indices
                 .iter()
@@ -528,7 +544,7 @@ impl App {
         let idx = v.index;
         let l = &self.s.layout;
         let f = l.frames.get(idx)?;
-        let g = grid(h, l);
+        let g = grid(h, l).for_frame(f, l);
         let p = local(h);
         let hit = g.hit(p.x, p.y, v.start);
         let item = hit.and_then(|n| v.indices.get(n)).copied();
@@ -602,8 +618,8 @@ impl App {
             WM_EXITSIZEMOVE => {
                 let r = rect_of(h);
 
+                let pos = constrain([r.left, r.top, r.right - r.left, r.bottom - r.top], f.dock);
                 self.clear_guides();
-                let pos = constrain([r.left, r.top, r.right - r.left, r.bottom - r.top]);
                 self.checkpoint();
                 self.s.layout.frames[idx].pos = Some(pos);
                 self.save();
@@ -666,6 +682,28 @@ impl App {
                 }
             }
             #[cfg(feature = "pro")]
+            WM_LBUTTONDOWN
+                if f.widget.as_deref() == Some("终端") && p.y >= g.head && !self.smoke =>
+            {
+                use std::os::windows::process::CommandExt;
+                if let Some(dir) = known(0x25) {
+                    if std::process::Command::new(dir.join("cmd.exe"))
+                        .arg("/D")
+                        .creation_flags(0x10)
+                        .spawn()
+                        .is_err()
+                    {
+                        message("无法启动 Windows 命令提示符。")
+                    }
+                }
+            }
+            #[cfg(feature = "pro")]
+            WM_LBUTTONDOWN
+                if matches!(f.widget.as_deref(), Some("计算器" | "图片轮播")) && p.y >= g.head =>
+            {
+                self.edit(42, idx, None)
+            }
+            #[cfg(feature = "pro")]
             WM_LBUTTONDOWN if f.note.is_some() => {
                 if let Some(link) = v
                     .canvas
@@ -703,6 +741,24 @@ impl App {
                 }
             }
             WM_MOUSEMOVE => {
+                if let Some((src, n, origin)) = self.drag {
+                    let pt = pointer();
+                    if src == k
+                        && !self.smoke
+                        && (GetKeyState(VK_MENU as i32) < 0
+                            || (f.portal.is_some() && WindowFromPoint(pt) != h)
+                            || (GetKeyState(VK_CONTROL as i32) < 0
+                                && !self.views.iter().any(|v| v.hw == WindowFromPoint(pt))))
+                        && (pt.x - origin.x).abs() + (pt.y - origin.y).abs() >= 6
+                    {
+                        self.drag = None;
+                        ReleaseCapture();
+                        if let Some(i) = self.items.get(n) {
+                            EXPORT.with(|e| e.replace(Some(i.path.clone())));
+                        }
+                        return Some(0);
+                    }
+                }
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as _,
                     dwFlags: TME_LEAVE,

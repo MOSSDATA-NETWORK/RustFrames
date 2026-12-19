@@ -8,7 +8,7 @@ RustFrames is an independent Rust port and further development of [DesktopFrames
 
 ## 开始使用
 
-Windows 10 / 11 x64，0.3.0-rc.4。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
+Windows 10 / 11 x64，0.3.0-rc.5。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
 
 首次使用进入「选项」。新配置不预建分区，也不更改桌面文件或图标。右键托盘图标选择「选项」、再次启动同一版本或按 Ctrl + Alt + O 都可打开选项。双击托盘图标可切换全部分区的显示状态，无分区时直接打开选项。右键分区可临时查看后方桌面，10 秒后恢复。升级前请先从托盘退出旧版本，保留同目录的 .data 文件夹。
 
@@ -35,6 +35,13 @@ Windows 10 / 11 x64，0.3.0-rc.4。从 [GitHub Actions](https://github.com/MOSSD
 | 多工作空间、前台进程切换、壁纸取色 | — | 支持 |
 | 便签、倒计时、重复提醒、系统监控和命令行 | — | 支持 |
 
+### 映射、快捷方式和停靠
+
+- 在分区菜单中选择屏幕边缘停靠、标题居中和数量显示。映射支持详细信息视图及按名称、大小、修改时间、类型排序。窄窗口会依次隐藏修改时间和大小。
+- 在项目菜单选择「复制项目」，在普通分区粘贴为独立快捷方式。副本保存在数据目录的 links 中。移除引用不会删除该副本。系统属性可以编辑 .lnk 的目标、参数和图标。备份与工具页可检查失效的外部引用，断开的移动硬盘与网络目录也可能显示为失效。
+- 从普通分区按 Alt 拖出，或按 Ctrl 拖至分区以外，可向资源管理器提供复制或链接。映射分区里的项目可直接向外拖出。普通分区接受拖入的文件路径作为引用。
+- **真实文件操作**。映射菜单中临时允许拖入后，资源管理器会按 Windows 规则复制或移动文件，同盘拖放可能直接移动，按住 Ctrl 复制。此选项重启后关闭。映射项目的回收站操作需单独确认。若系统提示永久删除，务必核实目标。以上操作不受虚拟布局撤销保护。
+
 ### 外观与布局
 
 RC4 参考 [apple-design-skill](https://github.com/dickwu/apple-design-skill) 调整了设置、规则编辑、外观滑块和右键菜单。界面可跟随 Windows，或单独选择浅色、深色。切换时可预览，取消会撤销未应用的改动。桌面分区的五套主题仍可独立选择。使用 Ctrl+F 搜索设置，Tab 移动焦点。关闭系统动画后，开关直接切换状态。确认操作使用 Windows 系统对话框。
@@ -42,6 +49,8 @@ RC4 参考 [apple-design-skill](https://github.com/dickwu/apple-design-skill) �
 分区标题栏支持数量标记、按钮悬停反馈和长标题省略。关闭 Windows 动画效果后，分区过渡和图标缩放也会停用。右键分区进入「外观与主题」。滑入、渐显、缩放、回弹可独立切换。液态玻璃仅在标题工具栏使用本地静态壁纸折射和边缘高光，文件内容区使用平稳底色。关闭 Windows 透明效果后分区变为不透明，高对比度模式跟随系统窗口背景和文字色。不会采集其他应用的画面。动态壁纸、不同显示器使用不同壁纸、非填充缩放时可能存在偏差。低功耗模式关闭折射、动画和部分动态采样。
 
 导出主题只保存样式参数。导入 .theme.json 不会加载项目路径或便签。窗口可跨显示器移动，显示器工作区和 DPI 改变时按屏幕组合记录及恢复分区位置。
+
+设置搜索用 Enter 逐项切换命中。集成与隐私页提供英文选项，重启生效。也可以将包中的 language.en.example.json 复制到数据目录，命名为 language.json，修改译文后重启。词典按原文匹配，在内置译文之后应用，未覆盖部分保留中文。诊断日志默认关闭，只记录时间、版本、事件和数量。手动检查更新会查询 GitHub 公开发布列表，不下载或运行程序。
 
 ### 分类规则
 
@@ -79,6 +88,8 @@ path:\\SteamLibrary\\ => 游戏
 
 ### Pro
 
+- 新增计算器、本机 IPv4、音频输出峰值、CPU 和磁盘队列、图片轮播及终端入口。单击计算器或图片分区输入算式或本地目录。图片支持 PNG、JPEG、BMP，每 10 秒切换。终端打开独立 Windows 命令提示符，不自动执行配置内的命令。
+
 - 在「Pro 工作空间」保存布局，按行填写前台程序规则，例如 `winword.exe => 工作`。名称对应已保存的布局。离开匹配程序时恢复原布局。
 - 双击便签编辑 Markdown，Ctrl+Enter 保存，滚轮浏览。支持标题、粗体、斜体、任务清单、表格文本、删除线、代码和链接。点击 HTTP(S) 链接前会确认，不执行 HTML 或下载嵌入图片。右键设置提醒。例如 `30 10` 表示半小时后提醒，此后每十分钟一次，`2027-03-12 09:30 0` 表示本地时间的一次提醒。仅当前运行的工作空间会触发提醒。
 - 「添加桌面组件」提供数字时钟、月历、倒计时、桌面概览，可添加多个实例。在「启用或停用插件」中控制扩展。
@@ -94,6 +105,19 @@ path:\\SteamLibrary\\ => 游戏
 .\RustFrames-Pro.exe theme 2
 .\RustFrames-Pro.exe profile "工作"
 ```
+
+## 命令行和并行实例
+
+两个版本均可使用 `--help` 和 `capabilities` 查看命令。JSON 查询使用已保存配置，项目列表及整理预览会重新扫描。输出可能包含路径、规则或便签，请妥善保存。分区 ID 从 1 开始，增删分区后请重新查询。Pro 实时控制命令需要运行中的对应实例，并关闭设置及编辑窗口。
+
+```powershell
+.\RustFrames-Pro.exe --instance work
+.\RustFrames-Pro.exe --instance work frame list | ConvertFrom-Json
+.\RustFrames-Pro.exe --instance work frame lock 1
+.\RustFrames-Lite.exe organizer preview | ConvertFrom-Json
+```
+
+命名实例使用单独的数据子目录和登录启动项，默认关闭热键，不控制系统桌面图标。实例名限 1 至 32 个英文字母、数字、短横线或下划线。普通 main 提交生成 Actions 工件。推送版本标签时，两版通过后由工作流发布 ZIP 和 SHA256SUMS.txt。候选标签发布为预发布版。
 
 ## 数据和边界
 

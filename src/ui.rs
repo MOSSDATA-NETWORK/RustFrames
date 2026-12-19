@@ -604,6 +604,19 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
             label(dc, body, &title, ink, DT_CENTER);
         }
     }
+    if !GetPropW(h, wide("rf.match").as_ptr()).is_null() {
+        box_at(
+            dc,
+            RECT {
+                left: r.left + px(1),
+                right: r.left + px(5),
+                top: r.top + px(5),
+                bottom: r.bottom - px(5),
+            },
+            px(2),
+            p.blue,
+        );
+    }
     if focus {
         let mut outline = body;
         InflateRect(&mut outline, -px(3), -px(3));

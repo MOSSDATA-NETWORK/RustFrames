@@ -30,6 +30,9 @@ jobs:
           Copy-Item target/release/rustframes.exe "package/$name.exe"
           Copy-Item LICENSE,README.md,TESTING.md,PORTING.md -Destination package
           Copy-Item licenses package -Recurse
+          Copy-Item src/en.json package/language.en.example.json
+          $cli = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList '--instance','qa','capabilities' -RedirectStandardOutput "$PWD/capabilities.json" -WindowStyle Hidden -Wait -PassThru
+          if ($cli.ExitCode -or (Get-Content -Raw capabilities.json | ConvertFrom-Json).data.queries.Count -lt 27) { throw 'CLI capability check failed' }
           foreach ($scenario in '--smoke-test','--exercise','--stress-test') {
             $process = Start-Process -FilePath "$PWD/package/$name.exe" -ArgumentList $scenario -WindowStyle Hidden -PassThru
             if (!$process.WaitForExit(120000)) { throw "$scenario timed out" }
@@ -43,3 +46,34 @@ jobs:
           path: package/
           if-no-files-found: error
           retention-days: 30
+  # A normal main build only uploads Actions artifacts.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: RustFrames-*-x64
+      - name: Package both verified editions
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[a-z]+\.\d+)?$') { throw 'Invalid version tag' }
+          $packages = foreach ($edition in 'Lite','Pro') {
+            $folder = "artifacts/RustFrames-$edition-x64"
+            if (!(Test-Path "$folder/RustFrames-$edition.exe")) { throw "Missing $edition" }
+            $zip = "RustFrames-$edition-$tag-x64.zip"
+            Compress-Archive -Path "$folder/*" -DestinationPath $zip
+            $zip
+          }
+          $packages | ForEach-Object { "$((Get-FileHash $_).Hash)  $_" } | Set-Content SHA256SUMS.txt -Encoding ascii
+          $options = @('--verify-tag','--repo',$env:GITHUB_REPOSITORY,'--title',"RustFrames $tag",'--generate-notes')
+          if ($tag.Contains('-')) { $options += '--prerelease' }
+          gh release create $tag @packages SHA256SUMS.txt @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

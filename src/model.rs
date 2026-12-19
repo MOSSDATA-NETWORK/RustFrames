@@ -27,7 +27,14 @@ pub struct Frame {
     pub portal_home: Option<PathBuf>,
     pub portal_filter: String,
     pub folders_first: bool,
+    pub details: bool,
+    pub portal_sort: u8,
+    #[serde(skip)]
+    pub shell_drop: bool,
     pub descending: bool,
+    pub dock: u8,
+    pub center_title: bool,
+    pub hide_count: bool,
     pub theme: Option<usize>,
     pub collapsed: bool,
     pub locked: bool,
@@ -38,6 +45,8 @@ pub struct Frame {
     pub repeat: u64,
     pub meter: bool,
     pub widget: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub widget_input: String,
 }
 impl Frame {
     pub fn new(title: &str) -> Self {
@@ -151,6 +160,8 @@ impl Layout {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub english: bool,
+    pub diagnostics: bool,
     pub interface_mode: u8,
     pub draw_frames: bool,
     pub setup_done: bool,
@@ -180,6 +191,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            english: false,
+            diagnostics: false,
             interface_mode: 0,
             draw_frames: false,
             setup_done: false,
@@ -216,11 +229,17 @@ pub fn home() -> PathBuf {
         .parent()
         .unwrap()
         .to_owned();
-    base.join(if cfg!(feature = "pro") {
+    let base = base.join(if cfg!(feature = "pro") {
         "RustFrames-Pro.data"
     } else {
         "RustFrames-Lite.data"
-    })
+    });
+    let id = crate::tools::instance_name();
+    if id.is_empty() {
+        base
+    } else {
+        base.join(format!("instance-{id}"))
+    }
 }
 pub fn load(path: &Path) -> io::Result<Settings> {
     let raw: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;

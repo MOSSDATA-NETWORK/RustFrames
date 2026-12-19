@@ -18,6 +18,12 @@ pub fn plugins(dir: &Path) -> BTreeMap<String, Plugin> {
     for (name, template) in [
         ("数字时钟", "{date}   {weekday}\n{time}"),
         ("月历", "{calendar}"),
+        ("计算器", "单击输入算式"),
+        ("终端", "单击打开 Windows 命令提示符"),
+        ("图片轮播", "单击设置图片目录"),
+        ("本机 IP", "IPv4"),
+        ("音频电平", "输出峰值"),
+        ("系统队列", "{system}"),
         ("倒计时", "{remaining}"),
         (
             "桌面概览",
@@ -31,7 +37,11 @@ pub fn plugins(dir: &Path) -> BTreeMap<String, Plugin> {
                 template: template.into(),
                 rules: String::new(),
                 color: None,
-                every_seconds: 1,
+                every_seconds: match name {
+                    "本机 IP" => 30,
+                    "图片轮播" => 10,
+                    _ => 1,
+                },
             },
         );
     }
@@ -91,6 +101,7 @@ fn calendar(y: u16, m: u16, d: u16, day: u16) -> String {
 pub struct Widgets {
     pub entries: BTreeMap<String, Plugin>,
     values: BTreeMap<usize, (u64, String)>,
+    keys: BTreeMap<usize, (String, String)>,
 }
 impl Widgets {
     pub fn reload(&mut self) {
@@ -125,6 +136,11 @@ impl Widgets {
                 }
                 continue;
             };
+            let signature = (key.clone(), f.widget_input.clone());
+            if self.keys.get(&j) != Some(&signature) {
+                self.keys.insert(j, signature);
+                self.values.remove(&j);
+            }
             let record = self.values.entry(j).or_default();
             if record.0 > now() {
                 continue;
@@ -140,7 +156,7 @@ impl Widgets {
                     left % 60
                 )
             };
-            let text = p
+            let mut text = p
                 .template
                 .replace("{date}", &dt)
                 .replace("{time}", &clock)
@@ -167,6 +183,27 @@ impl Widgets {
                     "{folders}",
                     &items.iter().filter(|i| i.dir).count().to_string(),
                 );
+            match key.as_str() {
+                "计算器" => {
+                    if let Some(x) = builtin::calc(&f.widget_input) {
+                        text = format!("{}\n= {x}", f.widget_input)
+                    }
+                }
+                "本机 IP" => text = builtin::addresses(),
+                "音频电平" => text = builtin::level(),
+                "系统队列" => text = meter.lines().last().unwrap_or("正在采样…").into(),
+                "图片轮播" if !f.widget_input.is_empty() => {
+                    let list = builtin::pictures(Path::new(&f.widget_input));
+                    text = if list.is_empty() {
+                        "没有可显示的本地图片".into()
+                    } else {
+                        list[(now() / 10) as usize % list.len()]
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                }
+                _ => {}
+            }
             record.0 = now() + p.every_seconds.clamp(1, 86400);
             if record.1 != text {
                 record.1 = text;

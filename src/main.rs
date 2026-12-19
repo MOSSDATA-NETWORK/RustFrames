@@ -1,5 +1,11 @@
 #![windows_subsystem = "windows"]
 mod catalog;
+mod commands;
+mod language;
+use language::tr;
+mod portal;
+mod tools;
+thread_local! {static EXPORT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
 mod classify;
 mod exercise;
 mod import;
@@ -46,6 +52,8 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use windows_sys::Win32::UI::Accessibility::*;
 mod actions;
 mod appearance;
+#[cfg(feature = "pro")]
+mod builtin;
 mod desktop;
 mod drawing;
 #[cfg(feature = "pro")]
@@ -106,7 +114,7 @@ const FCLASS: &str = "RustFrames.Frame";
 const ECLASS: &str = "RustFrames.Editor";
 const MCLASS: &str = "RustFrames.Controller";
 fn title() -> Vec<u16> {
-    wide(NAME)
+    wide(tools::name())
 }
 fn message(s: &str) {
     unsafe {
@@ -211,6 +219,7 @@ struct Editor {
     path: PathBuf,
 }
 struct App {
+    copied: Option<PathBuf>,
     stress: exercise::Stress,
     step: usize,
     exercise: bool,
@@ -321,6 +330,12 @@ impl App {
         self.watcher = Some(watch)
     }
     fn accept(&mut self, items: Vec<Item>) {
+        tools::log(
+            !self.smoke && self.s.diagnostics,
+            "scan",
+            self.s.layout.frames.len(),
+            items.len(),
+        );
         if self.drag.take().is_some() {
             unsafe {
                 ReleaseCapture();
@@ -358,12 +373,7 @@ impl App {
                 .map(|(i, _)| i)
                 .collect();
             if f.portal.is_some() {
-                if f.descending {
-                    v.indices.reverse();
-                }
-                if f.folders_first {
-                    v.indices.sort_by_key(|&n| !self.items[n].dir);
-                }
+                portal::sort(&mut v.indices, &self.items, f);
             }
             v.hover = None;
             v.control = None;
@@ -381,10 +391,11 @@ impl App {
             data.uCallbackMessage = TRAY;
             data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
             let remaining = self.views.iter().map(|v| v.peek).max().unwrap_or_default();
+            let name = tools::name();
             let tip = if remaining > 0 {
-                wide(format!("{NAME} · {remaining} 秒后恢复分区"))
+                wide(format!("{name} · {remaining} 秒后恢复分区"))
             } else {
-                wide(format!("{NAME} · 右键选项，双击显示或隐藏分区"))
+                wide(format!("{name} · 右键选项，双击显示或隐藏分区"))
             };
             data.szTip[..tip.len()].copy_from_slice(&tip);
             Shell_NotifyIconW(action, &data);
@@ -423,11 +434,18 @@ impl App {
             let _ = shell::icons(false);
         }
         self.save();
+        tools::log(
+            !self.smoke && self.s.diagnostics,
+            "exit",
+            self.s.layout.frames.len(),
+            self.items.len(),
+        );
         self.tray(NIM_DELETE);
         for n in 1..=3 {
             UnregisterHotKey(self.hub, n);
         }
         for v in self.views.drain(..) {
+            portal::revoke(v.hw);
             DestroyWindow(v.hw);
         }
         if let Some(e) = self.editor.take() {
@@ -502,7 +520,7 @@ impl App {
             SEARCH => self.search(),
             CLI => {
                 #[cfg(feature = "pro")]
-                self.cli(w, l);
+                return Some(self.cli(w, l) as _);
             }
             EDIT_DONE => self.finish(w != 0),
             MENU if w < self.s.layout.frames.len() => {
@@ -670,10 +688,23 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize 
             a.frame_event(idx, m, w, l)
         }
     });
+    if m == WM_MOUSEMOVE {
+        let export = EXPORT.with(|e| e.take());
+        if let Some(path) = export {
+            if portal::export(hwnd, &path).is_err() {
+                message("无法将该项目拖到资源管理器。")
+            }
+        }
+    }
     result.unwrap_or_else(|| DefWindowProcW(hwnd, m, w, l))
 }
 unsafe fn start() -> Result<i32, String> {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    tools::select(&mut args)?;
+
+    if let Some(code) = commands::run(&args) {
+        return Ok(code);
+    }
     if args.get(1).is_some_and(|s| s == "--check-desktop") {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
         let mut s = Settings::default();
@@ -748,13 +779,19 @@ unsafe fn start() -> Result<i32, String> {
         }
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
+    windows::Win32::System::Ole::OleInitialize(None).map_err(|e| e.to_string())?;
     let path = home().join("settings.json");
     let mut s = if !smoke && path.exists() {
         load(&path).map_err(|e| format!("配置读取失败，原文件已保留\n{e}"))?
     } else {
         Settings::default()
     };
+    if !tools::instance_name().is_empty() {
+        s.hide_icons = false;
+        if !path.exists() {
+            s.hotkeys = false
+        }
+    }
     let setup = !smoke
         && (!s.setup_done
             || (!s.organize && s.layout.frames.iter().all(|f| f.generated || f.hidden)));
@@ -764,6 +801,7 @@ unsafe fn start() -> Result<i32, String> {
     if smoke {
         s.organize = true
     }
+    language::init(s.english, smoke);
     ui::theme(s.interface_mode);
     let topology = shell::topology();
     let last = s.last_display.clone();
@@ -793,7 +831,12 @@ unsafe fn start() -> Result<i32, String> {
     let hub = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         wide(MCLASS).as_ptr(),
-        wide(if smoke { "RustFrames QA" } else { NAME }).as_ptr(),
+        if smoke {
+            wide("RustFrames QA")
+        } else {
+            title()
+        }
+        .as_ptr(),
         WS_POPUP,
         0,
         0,
@@ -830,6 +873,7 @@ unsafe fn start() -> Result<i32, String> {
         CoUninitialize()
     });
     let mut a = App {
+        copied: None,
         stress: exercise::Stress {
             long,
             since: stress.then(std::time::Instant::now),
@@ -871,6 +915,7 @@ unsafe fn start() -> Result<i32, String> {
         pro: Default::default(),
     };
     if !smoke {
+        tools::log(a.s.diagnostics, "startup", a.s.layout.frames.len(), 0);
         a.tray(NIM_ADD);
         a.save();
         if !a.s.hide_icons {
@@ -996,7 +1041,7 @@ unsafe fn start() -> Result<i32, String> {
     }
     APP.with(|s| s.replace(None));
     ui::shutdown();
-    CoUninitialize();
+    windows::Win32::System::Ole::OleUninitialize();
     Ok(msg.wParam as _)
 }
 fn main() {

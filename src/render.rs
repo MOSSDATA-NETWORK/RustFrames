@@ -59,6 +59,8 @@ impl Graphics {
             glass_bitmap: None,
             #[cfg(feature = "pro")]
             note: None,
+            #[cfg(feature = "pro")]
+            slide: None,
             t,
             b,
             icons: HashMap::new(),
@@ -70,6 +72,8 @@ pub struct Canvas {
     glass_bitmap: Option<([i32; 4], ID2D1Bitmap)>,
     #[cfg(feature = "pro")]
     pub note: Option<crate::markdown::Note>,
+    #[cfg(feature = "pro")]
+    slide: Option<(PathBuf, ID2D1Bitmap)>,
     t: ID2D1HwndRenderTarget,
     b: ID2D1SolidColorBrush,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
@@ -127,6 +131,15 @@ pub fn frame_radius(l: &Layout, t: usize) -> i32 {
     }
 }
 impl Grid {
+    pub fn for_frame(mut self, f: &Frame, l: &Layout) -> Self {
+        if f.portal.is_some() && f.details {
+            self.cols = 1;
+            self.cell = self.w.max(1);
+            self.row = self.px((l.font + 16).max(32));
+            self.rows = ((self.h - self.head) / self.row).max(1) as usize;
+        }
+        self
+    }
     pub fn height_for_rows(scale: f32, l: &Layout, rows: i32) -> i32 {
         let grid = Self::new(1, 1, scale, l);
         grid.head + grid.row * rows
@@ -461,7 +474,7 @@ impl Canvas {
             let label = f.label();
             let available = w - 3 * b - px(50);
             let mut title_width = available;
-            if (f.ordinary() || f.portal.is_some()) && !folded {
+            if (f.ordinary() || f.portal.is_some()) && !folded && !f.hide_count {
                 let count = items.len().to_string();
                 let width = px(16 + 7 * count.len() as i32);
                 if available >= width + px(58) {
@@ -472,7 +485,14 @@ impl Canvas {
                 }
             }
             if title_width > 0 {
-                self.text(g, label, rect(px(46), 0, title_width, b), px(15), false, fg)?;
+                self.text(
+                    g,
+                    label,
+                    rect(px(46), 0, title_width, b),
+                    px(15),
+                    f.center_title,
+                    fg,
+                )?;
             }
             for k in 1..=3 {
                 if k == 3 && folded {
@@ -585,6 +605,35 @@ impl Canvas {
                 self.note = Some(note);
                 return Ok(());
             }
+            #[cfg(feature = "pro")]
+            if f.widget.as_deref() == Some("图片轮播")
+                && Path::new(body).is_absolute()
+                && !body.starts_with(r"\\")
+                && h > b
+            {
+                let path = Path::new(body);
+                if self.slide.as_ref().is_none_or(|(p, _)| p != path) {
+                    self.slide = g
+                        .photo(&self.t, path, w, h - b)
+                        .ok()
+                        .map(|img| (path.to_owned(), img));
+                }
+                if let Some((_, img)) = &self.slide {
+                    let size = img.GetSize();
+                    let scale = (w as f32 / size.width).min((h - b) as f32 / size.height);
+                    let (iw, ih) = ((size.width * scale) as i32, (size.height * scale) as i32);
+                    self.t.DrawBitmap(
+                        img,
+                        Some(&rect((w - iw) / 2, b + (h - b - ih) / 2, iw, ih)),
+                        1.,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                } else {
+                    self.text(g, "无法加载图片", rect(0, b, w, h - b), px(14), true, fg)?
+                }
+                return Ok(());
+            }
             if !body.is_empty() {
                 self.text(
                     g,
@@ -617,6 +666,44 @@ impl Canvas {
             {
                 let x = (n % grid.cols) as i32 * grid.cell;
                 let y = b + (n / grid.cols) as i32 * grid.row;
+                if f.portal.is_some() && f.details {
+                    let font = px(l.font);
+                    let size = if w >= px(230) { px(85) } else { 0 };
+                    let date = if w >= px(435) { px(151) } else { 0 };
+                    if hover == Some(n + start) {
+                        self.pill(rect(px(4), y, w - px(8), grid.row), px(7), hi, 0.17)
+                    }
+                    let name = it.path.file_name().unwrap_or_default().to_string_lossy();
+                    self.text(
+                        g,
+                        &name,
+                        rect(px(12), y, (w - size - date - px(20)).max(1), grid.row),
+                        font,
+                        false,
+                        fg,
+                    )?;
+                    if size > 0 {
+                        self.text(
+                            g,
+                            &crate::portal::size(it),
+                            rect(w - size - date, y, size, grid.row),
+                            font,
+                            false,
+                            fg,
+                        )?;
+                    }
+                    if date > 0 {
+                        self.text(
+                            g,
+                            &crate::portal::date(it.modified),
+                            rect(w - date, y, date, grid.row),
+                            font,
+                            false,
+                            fg,
+                        )?;
+                    }
+                    continue;
+                }
                 if hover == Some(n + start) || t == 3 || l.tile {
                     self.pill(
                         rect(x + px(4), y + px(3), grid.cell - px(8), grid.row - px(6)),
@@ -743,6 +830,46 @@ mod tests {
 
 #[cfg(feature = "pro")]
 impl Graphics {
+    unsafe fn photo(
+        &self,
+        t: &ID2D1HwndRenderTarget,
+        path: &Path,
+        w: i32,
+        h: i32,
+    ) -> Result<ID2D1Bitmap> {
+        let src = self
+            .wic
+            .CreateDecoderFromFilename(
+                windows::core::PCWSTR(wide(path).as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?
+            .GetFrame(0)?;
+        let (mut x, mut y) = (0, 0);
+        src.GetSize(&mut x, &mut y)?;
+        if x == 0 || y == 0 || u64::from(x) * u64::from(y) > 80000000 {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        let scale = (w as f64 / x as f64).min(h as f64 / y as f64).min(1.);
+        let small = self.wic.CreateBitmapScaler()?;
+        small.Initialize(
+            &src,
+            ((x as f64 * scale) as u32).max(1),
+            ((y as f64 * scale) as u32).max(1),
+            WICBitmapInterpolationModeFant,
+        )?;
+        let conv = self.wic.CreateFormatConverter()?;
+        conv.Initialize(
+            &small,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        t.CreateBitmapFromWicBitmap(&conv, None)
+    }
     pub unsafe fn accent(&self, p: &Path) -> Result<u32> {
         let src = self
             .wic

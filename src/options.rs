@@ -152,7 +152,7 @@ impl Options {
         let c = CreateWindowExW(
             0,
             wide(kind).as_ptr(),
-            wide(label).as_ptr(),
+            wide(if kind == "EDIT" { label } else { tr(label) }).as_ptr(),
             WS_CHILD
                 | style
                 | if page == 99 { WS_VISIBLE } else { 0 }
@@ -176,7 +176,7 @@ impl Options {
             ui::button(c, self.scale);
         }
         if page != 99 {
-            self.controls.push((page, c, label.into()));
+            self.controls.push((page, c, tr(label).into()));
         }
         c
     }
@@ -222,9 +222,11 @@ impl Options {
         SetWindowLongPtrW(self.hw, GWLP_USERDATA, page as _);
         InvalidateRect(self.hw, null(), 1);
         for &(p, c, _) in &self.controls {
+            RemovePropW(c, wide("rf.match").as_ptr());
+            InvalidateRect(c, null(), 1);
             ShowWindow(c, if page == p { SW_SHOW } else { SW_HIDE });
         }
-        SetWindowTextW(GetDlgItem(self.hw, 12), wide(PAGES[page]).as_ptr());
+        SetWindowTextW(GetDlgItem(self.hw, 12), wide(tr(PAGES[page])).as_ptr());
         for n in 0..PAGES.len() {
             let button = GetDlgItem(self.hw, 100 + n as i32);
             SetWindowLongPtrW(button, GWLP_USERDATA, (n == page) as _);
@@ -237,23 +239,40 @@ impl Options {
             self.page(0);
             return;
         }
-        for i in 0..PAGES.len() {
-            let j = if next {
-                (i + self.page + 1) % PAGES.len()
-            } else {
-                i
-            };
-            if PAGES[j].contains(&q)
-                || self
-                    .controls
+        let matches: Vec<_> = self
+            .controls
+            .iter()
+            .filter(|(_, _, label)| label.to_lowercase().contains(&q))
+            .map(|(p, c, _)| (*p, *c))
+            .collect();
+        if !matches.is_empty() {
+            let pos = if next {
+                matches
                     .iter()
-                    .any(|(p, _, label)| *p == j && label.to_lowercase().contains(&q))
-            {
-                self.page(j);
-                return;
-            }
+                    .position(|(_, c)| !GetPropW(*c, wide("rf.match").as_ptr()).is_null())
+                    .map_or(0, |n| (n + 1) % matches.len())
+            } else {
+                0
+            };
+            let (p, c) = matches[pos];
+            self.page(p);
+            SetPropW(c, wide("rf.match").as_ptr(), 1usize as _);
+            InvalidateRect(c, null(), 1);
+            SetWindowTextW(
+                GetDlgItem(self.hw, 12),
+                wide(format!("{}  {}/{}", tr(PAGES[p]), pos + 1, matches.len())).as_ptr(),
+            );
+            return;
         }
-        SetWindowTextW(GetDlgItem(self.hw, 12), wide("没有匹配的选项").as_ptr());
+        if let Some(p) = PAGES
+            .iter()
+            .position(|name| tr(name).to_lowercase().contains(&q))
+        {
+            self.page(p);
+            return;
+        }
+        self.page(self.page);
+        SetWindowTextW(GetDlgItem(self.hw, 12), wide(tr("没有匹配的选项")).as_ptr());
     }
 }
 impl App {
@@ -302,7 +321,7 @@ impl App {
         self.checkpoint();
         self.s.setup_done = true;
         self.s.organize = on;
-        self.s.hide_icons = on;
+        self.s.hide_icons = on && tools::instance_name().is_empty();
         if !on {
             self.s.auto_move = false;
         }
@@ -318,7 +337,7 @@ impl App {
         if let Some(o) = &self.options {
             o.mark(201, self.s.watch);
             o.mark(202, on);
-            o.mark(203, on);
+            o.mark(203, on && tools::instance_name().is_empty());
         }
     }
     pub unsafe fn refresh_panels(&self) {
@@ -344,11 +363,11 @@ impl App {
         if let Some(o) = &self.options {
             SetWindowTextW(
                 GetDlgItem(o.hw, 364),
-                wide(if self.s.auto_move {
+                wide(tr(if self.s.auto_move {
                     "停止自动移动"
                 } else {
                     "启用自动移动"
-                })
+                }))
                 .as_ptr(),
             );
             let n = self.items.iter().filter(|i| !i.portal).count();
@@ -399,7 +418,7 @@ impl App {
         let hw = CreateWindowExW(
             WS_EX_APPWINDOW,
             wide(ECLASS).as_ptr(),
-            wide(format!("{NAME}   ·   选项")).as_ptr(),
+            wide(format!("{}   ·   {}", tools::name(), tr("选项"))).as_ptr(),
             style,
             (r.left + r.right - w) / 2,
             (r.top + r.bottom - h) / 2,
@@ -468,7 +487,7 @@ impl App {
             139,
             22,
         );
-        SendMessageW(search, 5377, 1, wide("查找选项").as_ptr() as _);
+        SendMessageW(search, 5377, 1, wide(tr("查找选项")).as_ptr() as _);
         o.control(99, 11, "BUTTON", "查找", 0, 18, 21, 25, 26);
         for (n, label) in PAGES.iter().enumerate() {
             o.control(
@@ -526,7 +545,17 @@ impl App {
             "分区显示后隐藏 Windows 桌面图标，退出时恢复",
             Some(s.hide_icons),
         );
-        o.row(0, 4, 360, "立即整理桌面并隐藏原图标", None);
+        o.row(
+            0,
+            4,
+            360,
+            if tools::instance_name().is_empty() {
+                "立即整理桌面并隐藏原图标"
+            } else {
+                "整理此实例（保留系统图标）"
+            },
+            None,
+        );
         o.row(0, 5, 362, "恢复 Windows 桌面并停止自动分区", None);
         o.row(0, 6, 0, "立即整理按分类建立引用，保留原文件位置。", None);
         o.row(0, 7, 20, "新建数据分区…", None);
@@ -659,6 +688,14 @@ impl App {
         if cfg!(feature = "pro") {
             o.row(7, 2, 316, "打开规则插件目录", None);
         }
+        o.row(
+            7,
+            3,
+            219,
+            "English UI · 重启后生效 / Restart required",
+            Some(s.english),
+        );
+        o.row(8, 6, 388, "检查失效的外部引用…", None);
         o.row(8, 0, 319, "备份当前配置", None);
         o.row(8, 1, 320, "从备份恢复配置…", None);
         o.row(8, 2, 35, "导入 DesktopFramesPlus 分区…", None);
@@ -675,6 +712,19 @@ impl App {
         o.row(9, 1, 7, "重新扫描桌面", None);
         o.row(9, 2, 363, "检查 Explorer、显示器与扫描路径", None);
         o.row(9, 3, 321, "关于 RustFrames", None);
+        o.row(
+            9,
+            4,
+            218,
+            "记录本地诊断日志（仅事件和数量）",
+            Some(s.diagnostics),
+        );
+        o.row(9, 5, 382, "查看诊断日志", None);
+        o.row(9, 6, 383, "检查更新（连接 GitHub）", None);
+        if !tools::instance_name().is_empty() {
+            EnableWindow(GetDlgItem(o.hw, 203), 0);
+            o.mark(203, false);
+        }
         o.page(0);
         self.options = Some(o);
         self.scan_status();
@@ -707,6 +757,8 @@ impl App {
             next.interface_mode = n as u8;
         }
         next.roll_delay = delay;
+        next.english = o.check(219);
+        next.diagnostics = o.check(218);
         next.watch = o.check(201);
         if !next.watch {
             next.auto_move = false;
@@ -818,6 +870,42 @@ impl App {
                     360 | 362 => self.organize_desktop(id == 360),
                     371 => self.edit(41, usize::MAX, None),
                     372 => self.restore_snapshot(),
+                    388 if !self.smoke => {
+                        let missing = self
+                            .s
+                            .layout
+                            .extra
+                            .iter()
+                            .filter(|p| matches!(p.try_exists(), Ok(false)))
+                            .cloned()
+                            .collect::<std::collections::HashSet<_>>();
+                        if missing.is_empty() {
+                            message("没有发现已失效的外部引用。")
+                        } else if yes(&format!(
+                            "发现 {} 个不存在的路径。仅移除这些引用？可撤销布局更改。\n{}",
+                            missing.len(),
+                            missing
+                                .iter()
+                                .take(8)
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        )) {
+                            self.checkpoint();
+                            self.s.layout.extra.retain(|p| !missing.contains(p));
+                            self.s.layout.manual.retain(|p, _| !missing.contains(p));
+                            self.changed()
+                        }
+                    }
+                    382 => {
+                        let p = home().join("diagnostics.log");
+                        if p.is_file() {
+                            open(p)
+                        } else {
+                            message("尚无日志。开启记录并保存后，重新扫描桌面即可生成。")
+                        }
+                    }
+                    383 if !self.smoke => tools::check(),
                     363 => message(&format!(
                         "Explorer 连接{}\n显示器布局 {}\n扫描目录\n{}",
                         if shell::desktop_view().is_ok() {
@@ -892,14 +980,18 @@ impl App {
         }
         SetWindowTextW(GetDlgItem(hw, 10), wide("快捷键").as_ptr());
         o.find(false);
-        if o.page != 6 {
+        if o.page != 6 || GetPropW(GetDlgItem(hw, 215), wide("rf.match").as_ptr()).is_null() {
             return false;
         }
+        o.mark(219, true);
+        o.mark(218, true);
         o.mark(210, true);
         self.options_event(WM_COMMAND, 1202);
         self.options_event(WM_COMMAND, 1003);
         self.options_event(WM_COMMAND, 2);
-        if self.s.interface_mode != 0
+        if self.s.english
+            || self.s.diagnostics
+            || self.s.interface_mode != 0
             || self.s.single_click
             || self.options.is_some()
             || self.s.layout.theme != 1

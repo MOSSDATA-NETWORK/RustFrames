@@ -155,7 +155,7 @@ impl App {
             }
             8 => {
                 self.finish(false);
-                self.exercise_options()
+                portal::verify(self.hub) && self.exercise_options()
             }
             _ => {
                 KillTimer(self.hub, 27);

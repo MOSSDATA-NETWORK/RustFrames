@@ -5,12 +5,12 @@ pub(super) unsafe fn add(m: HMENU, id: usize, label: &str, on: bool) {
         m,
         MF_STRING | if on { MF_CHECKED } else { 0 },
         id,
-        wide(label.replace('&', "&&")).as_ptr(),
+        wide((if id < 1000 { tr(label) } else { label }).replace('&', "&&")).as_ptr(),
     );
 }
 pub(super) unsafe fn sub(m: HMENU, label: &str) -> HMENU {
     let h = CreatePopupMenu();
-    AppendMenuW(m, MF_POPUP, h as _, wide(label).as_ptr());
+    AppendMenuW(m, MF_POPUP, h as _, wide(tr(label)).as_ptr());
     h
 }
 unsafe fn sep(m: HMENU) {
@@ -40,8 +40,13 @@ pub(super) fn startup(enable: Option<bool>) -> bool {
         ) == 0;
         if let Some(b) = enable {
             let val = wide(format!(
-                "\"{}\"",
-                std::env::current_exe().unwrap().display()
+                "\"{}\"{}",
+                std::env::current_exe().unwrap().display(),
+                if tools::instance_name().is_empty() {
+                    String::new()
+                } else {
+                    format!(" --instance {}", tools::instance_name())
+                }
             ));
             let code = if b {
                 RegSetValueExW(
@@ -75,6 +80,11 @@ impl App {
         if let Some(i) = item.and_then(|i| self.items.get(i)) {
             add(main, 1, &format!("打开  {}", i.title), false);
             add(main, 2, "打开所在目录", false);
+            add(main, 385, "复制项目", false);
+            add(main, 387, "属性与快捷方式编辑…", false);
+            if i.portal {
+                add(main, 381, "移到回收站…", false);
+            }
             if !i.portal {
                 let sort = sub(main, "归类并记住");
                 for (j, fr) in l
@@ -100,7 +110,16 @@ impl App {
             sep(main);
         }
         add(main, 325, "选项（设置中心）…", false);
-        add(main, 360, "立即整理桌面并隐藏原图标", false);
+        add(
+            main,
+            360,
+            if tools::instance_name().is_empty() {
+                "立即整理桌面并隐藏原图标"
+            } else {
+                "整理此实例（保留系统图标）"
+            },
+            false,
+        );
         add(main, 39, "桌面整理规则…", false);
         add(main, 361, "自动整理桌面", self.s.organize);
         if self.s.hide_icons || self.s.organize {
@@ -149,12 +168,37 @@ impl App {
                 add(mapped, 368, "按扩展名筛选…", !f.portal_filter.is_empty());
                 add(mapped, 369, "文件夹优先", f.folders_first);
                 add(mapped, 370, "倒序显示", f.descending);
+                add(mapped, 375, "详细信息视图", f.details);
+                for (n, label) in ["按名称", "按大小", "按修改时间", "按类型"]
+                    .iter()
+                    .enumerate()
+                {
+                    add(mapped, 376 + n, label, f.portal_sort == n as u8)
+                }
+                add(
+                    mapped,
+                    380,
+                    "允许资源管理器拖入真实文件（临时）",
+                    f.shell_drop,
+                );
             }
+            let dock = sub(local, "屏幕停靠与标题");
+            for (n, label) in ["自由放置", "靠左", "靠右", "靠上", "靠下"]
+                .iter()
+                .enumerate()
+            {
+                add(dock, 390 + n, label, f.dock == n as u8)
+            }
+            add(dock, 395, "标题居中", f.center_title);
+            add(dock, 396, "显示项目数量", !f.hide_count);
             add(local, 8, "锁定位置", f.locked);
             add(local, 9, "折叠", f.collapsed);
             add(local, 10, "隐藏此分区", false);
             add(local, 373, "临时查看后方桌面（10 秒）", false);
             if f.ordinary() {
+                if self.copied.is_some() {
+                    add(main, 386, "粘贴项目为独立快捷方式", false)
+                }
                 add(local, 22, "新增或收纳标签…", false);
                 add(local, 11, "拆出当前标签", false);
             }
@@ -164,6 +208,9 @@ impl App {
             }
             if f.widget.is_some() && cfg!(feature = "pro") {
                 add(local, 29, "倒计时与重复提醒…", false);
+            }
+            if matches!(f.widget.as_deref(), Some("计算器" | "图片轮播")) {
+                add(local, 384, "配置组件…", false)
             }
             add(local, 12, "跟随全局主题", f.theme.is_none());
             for (i, t) in THEMES.iter().enumerate() {
@@ -321,6 +368,82 @@ impl App {
         let l = &self.s.layout;
         let f = l.frames.get(idx);
         match id {
+            385 => {
+                self.copied = item.and_then(|n| self.items.get(n)).map(|i| i.path.clone());
+                return;
+            }
+            386 => {
+                if let (Some(source), Some(frame)) =
+                    (&self.copied, f.filter(|f| f.ordinary() && !self.smoke))
+                {
+                    let group = frame.group().to_owned();
+                    match portal::copy_reference(source, &home()) {
+                        Ok(p) => {
+                            self.checkpoint();
+                            self.s.layout.extra.push(p.clone());
+                            self.s.layout.manual.insert(p, group);
+                            self.changed()
+                        }
+                        Err(e) => message(&e),
+                    }
+                }
+                return;
+            }
+            387 => {
+                if let Some(i) = item.and_then(|n| self.items.get(n)).filter(|_| !self.smoke) {
+                    if SHObjectProperties(
+                        self.hub,
+                        SHOP_FILEPATH as _,
+                        wide(&i.path).as_ptr(),
+                        null(),
+                    ) == 0
+                    {
+                        message("无法打开系统属性。")
+                    }
+                    self.request()
+                }
+                return;
+            }
+            #[cfg(feature = "pro")]
+            384 => {
+                self.edit(42, idx, None);
+                return;
+            }
+            381 => {
+                if let Some(i) = item.and_then(|n| self.items.get(n)).filter(|i| {
+                    i.portal
+                        && !self.smoke
+                        && i.path.parent() == f.and_then(|f| f.portal.as_deref())
+                }) {
+                    if yes(&format!(
+                        "将真实项目移到回收站？\n{}\n若系统提示永久删除，可以取消。",
+                        i.path.display()
+                    )) {
+                        match portal::recycle(self.hub, &i.path) {
+                            Ok(true) => post(self.hub, DIRTY, 0, 0),
+                            Ok(false) => {}
+                            Err(e) => message(&format!("操作失败 {e}")),
+                        }
+                    }
+                }
+                return;
+            }
+            380 => {
+                if let Some(f) = self
+                    .s
+                    .layout
+                    .frames
+                    .get_mut(idx)
+                    .filter(|f| f.portal.is_some() && !self.smoke)
+                {
+                    let warning="允许通过资源管理器向此映射目录拖入真实文件？\n同盘拖放可能移动原文件，按住 Ctrl 可复制。重启后关闭。";
+                    if f.shell_drop || yes(warning) {
+                        f.shell_drop ^= true;
+                        self.rebuild();
+                    }
+                }
+                return;
+            }
             373 => {
                 if let Some(v) = self.views.iter_mut().find(|v| v.index == idx) {
                     v.peek = 10;
@@ -540,8 +663,22 @@ impl App {
             _ => {}
         }
         self.checkpoint();
+        let current = self
+            .views
+            .iter()
+            .find(|v| v.index == idx)
+            .map(|v| rect_of(v.hw));
         let l = &mut self.s.layout;
         match id {
+            390..=394 => {
+                let f = &mut l.frames[idx];
+                f.dock = (id - 390) as u8;
+                if let Some(r) = current.filter(|_| !f.collapsed) {
+                    f.pos = Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+                }
+            }
+            395 => l.frames[idx].center_title ^= true,
+            396 => l.frames[idx].hide_count ^= true,
             3..=5 | 1000..=1999 => {
                 let Some(it) = item.and_then(|n| self.items.get(n)) else {
                     return;
@@ -570,6 +707,8 @@ impl App {
             }
             369 => l.frames[idx].folders_first ^= true,
             370 => l.frames[idx].descending ^= true,
+            375 => l.frames[idx].details ^= true,
+            376..=379 => l.frames[idx].portal_sort = (id - 376) as u8,
             8 => l.frames[idx].locked ^= true,
             9 => l.frames[idx].collapsed ^= true,
             10 => l.frames[idx].hidden = true,
@@ -684,6 +823,14 @@ impl App {
             .map(|i| i.path.clone())
             .unwrap_or_default();
         let (hint, value) = match kind {
+            42 => (
+                if f.and_then(|f| f.widget.as_deref()) == Some("计算器") {
+                    "输入算式，支持加减乘除和括号"
+                } else {
+                    "输入本地图片目录，每 10 秒切换一张图片"
+                },
+                f.map(|f| f.widget_input.clone()).unwrap_or_default(),
+            ),
             19 => (
                 "搜索所有分区（留空清除）。确认后选择项目直接打开。",
                 self.query.clone(),
@@ -796,6 +943,7 @@ impl App {
         let px = |v: i32| (v as f32 * scale).round() as i32;
         let [x, y, w, h] = ui::dialog_position(area, ww, hh, scale);
         let name = match kind {
+            42 => "配置组件",
             19 => "搜索项目",
             20 => "新建数据分区",
             21 => "批量编辑规则",
@@ -833,7 +981,7 @@ impl App {
             let handle = CreateWindowExW(
                 0,
                 wide(class).as_ptr(),
-                wide(text).as_ptr(),
+                wide(if class == "EDIT" { text } else { tr(text) }).as_ptr(),
                 WS_CHILD | WS_VISIBLE | if custom { style & !WS_BORDER } else { style },
                 px(x),
                 px(y),
@@ -1058,6 +1206,20 @@ impl App {
             return Err("请输入内容".into());
         }
         match kind {
+            #[cfg(feature = "pro")]
+            42 => {
+                let f = l.frames.get_mut(j).ok_or("分区不存在")?;
+                match f.widget.as_deref() {
+                    Some("计算器") if builtin::calc(s).is_some() => {}
+                    Some("图片轮播")
+                        if Path::new(s).is_absolute()
+                            && !s.starts_with(r"\\")
+                            && Path::new(s).is_dir() => {}
+                    _ => return Err("算式或本地图片目录无效".into()),
+                }
+                f.widget_input = s.into();
+                self.pro.widgets.reload()
+            }
             41 => {
                 if self.s.snapshots.contains_key(s) && !yes("已有同名快照，是否更新？")
                 {

@@ -81,7 +81,7 @@ impl App {
             let c = CreateWindowExW(
                 0,
                 wide(class).as_ptr(),
-                wide(label).as_ptr(),
+                wide(if class == "EDIT" { label } else { tr(label) }).as_ptr(),
                 WS_CHILD | WS_VISIBLE | if custom { style & !WS_BORDER } else { style },
                 px(x),
                 px(y),

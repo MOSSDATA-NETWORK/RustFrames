@@ -55,6 +55,9 @@ unsafe fn set_list_visibility(list: HWND, show: bool) -> Result<(), String> {
 }
 // Only restore the same list view if this instance hid it. Keep RC2 marker recovery.
 pub unsafe fn icons(hide: bool) -> Result<(), String> {
+    if !tools::instance_name().is_empty() {
+        return Ok(());
+    }
     let marker = home().join("restore-icons");
     if !hide && !marker.exists() {
         return Ok(());

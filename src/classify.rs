@@ -21,6 +21,8 @@ pub struct Item {
     pub reason: String,
     pub dir: bool,
     pub portal: bool,
+    pub bytes: u64,
+    pub modified: u64,
 }
 
 pub fn shortcut(p: &Path) -> String {
@@ -336,6 +338,8 @@ pub fn classify(
         reason: reason.into(),
         dir,
         portal: false,
+        bytes: 0,
+        modified: 0,
     }
 }
 pub fn roots(s: &Settings) -> Vec<PathBuf> {
@@ -455,6 +459,8 @@ fn scan_paths(s: &Settings, cache: &mut Cache, dirs: Vec<PathBuf>) -> Vec<Item> 
         if let Some(g) = portal {
             i.group = g;
             i.portal = true;
+            i.bytes = m.len();
+            i.modified = stamp;
             i.reason = "映射".into()
         }
         items.push(i);

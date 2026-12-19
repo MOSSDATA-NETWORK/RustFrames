@@ -5,7 +5,7 @@ pub struct Pro {
     pub widgets: widgets::Widgets,
     pub meter: String,
     query: isize,
-    counters: [isize; 4],
+    counters: [isize; 6],
     pub active: String,
     pub previous: Option<Layout>,
     wallpaper: PathBuf,
@@ -69,6 +69,8 @@ impl Pro {
                 r"\PhysicalDisk(_Total)\Disk Bytes/sec",
                 r"\Network Interface(*)\Bytes Total/sec",
                 r"\GPU Engine(*)\Utilization Percentage",
+                r"\System\Processor Queue Length",
+                r"\PhysicalDisk(_Total)\Current Disk Queue Length",
             ]
             .iter()
             .enumerate()
@@ -80,7 +82,7 @@ impl Pro {
         let get = |idx: usize, unit: f64| {
             let counter = self.counters[idx];
             let mut value: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
-            let v = if idx > 1 {
+            let v = if matches!(idx, 2 | 3) {
                 read_array(counter, idx == 2)
             } else if PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, null_mut(), &mut value)
                 == 0
@@ -104,7 +106,7 @@ impl Pro {
         };
         let mut st: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut st);
-        self.meter=format!("{:02}:{:02}     CPU {}%    RAM {}%{}\nGPU 单引擎峰值 {}%\n磁盘 {} MiB/s     网络 {} KiB/s",st.wHour,st.wMinute,get(0,1.),ram.dwMemoryLoad,battery,get(3,1.),get(1,1048576.),get(2,1024.));
+        self.meter=format!("{:02}:{:02}     CPU {}%    RAM {}%{}\nGPU 单引擎峰值 {}%\n磁盘 {} MiB/s     网络 {} KiB/s\nCPU 排队 {}    磁盘排队 {}",st.wHour,st.wMinute,get(0,1.),ram.dwMemoryLoad,battery,get(3,1.),get(1,1048576.),get(2,1024.),get(4,1.),get(5,1.));
     }
 }
 impl App {
@@ -204,7 +206,24 @@ impl App {
             message(&format!("提醒\n{}", alarms.join("\n")))
         }
     }
-    pub unsafe fn cli(&mut self, w: usize, l: isize) {
+    pub unsafe fn cli(&mut self, w: usize, l: isize) -> bool {
+        if self.smoke || self.editor.is_some() || self.options.is_some() {
+            return false;
+        }
+        if (7..=12).contains(&w) {
+            if l < 0 || self.s.layout.frames.get(l as usize).is_none() {
+                return false;
+            }
+            self.checkpoint();
+            let f = &mut self.s.layout.frames[l as usize];
+            match w {
+                7 | 8 => f.hidden = w == 8,
+                9 | 10 => f.locked = w == 9,
+                _ => f.collapsed = w == 11,
+            }
+            self.changed();
+            return true;
+        }
         match w {
             1 if self.hidden => self.toggle(),
             2 if !self.hidden => self.toggle(),
@@ -229,6 +248,7 @@ impl App {
             }
             _ => {}
         }
+        true
     }
 }
 pub unsafe fn command(h: HWND, args: &[String]) -> Result<i32, String> {
@@ -237,6 +257,18 @@ pub unsafe fn command(h: HWND, args: &[String]) -> Result<i32, String> {
     }
     let arg = args.get(2).map(|s| s.as_str()).unwrap_or_default();
     let (w, l) = match args[1].as_str() {
+        "frame" if args.len() == 4 => {
+            let Some(n) = ["show", "hide", "lock", "unlock", "roll", "unroll"]
+                .iter()
+                .position(|v| *v == arg)
+            else {
+                return Ok(3);
+            };
+            let Some(i) = args[3].parse::<isize>().ok().filter(|i| *i > 0) else {
+                return Ok(3);
+            };
+            (7 + n, i - 1)
+        }
         "show" => (1, 0),
         "hide" => (2, 0),
         "refresh" => (3, 0),
@@ -255,11 +287,24 @@ pub unsafe fn command(h: HWND, args: &[String]) -> Result<i32, String> {
         }
         _ => return Ok(3),
     };
-    Ok(if PostMessageW(h, CLI, w, l) == 0 {
-        4
-    } else {
-        0
-    })
+    let mut result = 0;
+    Ok(
+        if SendMessageTimeoutW(
+            h,
+            CLI,
+            w,
+            l,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            5000,
+            &mut result,
+        ) == 0
+            || result == 0
+        {
+            4
+        } else {
+            0
+        },
+    )
 }
 
 pub fn alarm(text: &str) -> Result<(u64, u64), String> {
