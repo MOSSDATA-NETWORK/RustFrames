@@ -23,47 +23,10 @@ pub struct Options {
     initial_start: bool,
 }
 pub fn included(s: &Settings, i: &Item) -> bool {
-    s.organize
-        || i.portal
-        || s.layout.extra.contains(&i.path)
+    i.portal
         || s.layout.manual.contains_key(&i.path)
-}
-pub fn sync_frames(s: &mut Settings, items: &[Item]) -> bool {
-    let mut changed = false;
-    let l = &mut s.layout;
-    if !s.organize {
-        return false;
-    }
-    l.frames.retain(|f| {
-        let keep = !f.generated
-            || f.theme.is_some()
-            || f.tint.is_some()
-            || f.hidden
-            || f.collapsed
-            || f.caption.is_some()
-            || !f.ordinary()
-            || !f.tabs.is_empty()
-            || f.locked
-            || f.pos.is_some()
-            || items.iter().any(|i| !i.portal && i.group == f.title);
-        changed |= !keep;
-        keep
-    });
-    for i in items {
-        if i.portal
-            || s.ignored.contains(&i.group)
-            || l.frames
-                .iter()
-                .any(|f| f.ordinary() && (f.title == i.group || f.tabs.contains(&i.group)))
-        {
-            continue;
-        }
-        let mut f = Frame::new(&i.group);
-        f.generated = true;
-        l.frames.push(f);
-        changed = true
-    }
-    changed
+        || s.layout.extra.contains(&i.path)
+        || (s.organize && i.matched_rule && s.layout.accepts(&i.group))
 }
 unsafe fn text(h: HWND) -> String {
     let mut buf = vec![0; GetWindowTextLengthW(h) as usize + 1];
@@ -319,9 +282,12 @@ impl App {
     }
     pub unsafe fn organize_desktop(&mut self, on: bool) {
         self.checkpoint();
+        self.set_organizing(on)
+    }
+    pub unsafe fn set_organizing(&mut self, on: bool) {
         self.s.setup_done = true;
         self.s.organize = on;
-        self.s.hide_icons = on && tools::instance_name().is_empty();
+        self.s.hide_icons = false;
         if !on {
             self.s.auto_move = false;
         }
@@ -329,7 +295,6 @@ impl App {
             self.hidden = false;
             self.query.clear();
             self.s.watch = true;
-            sync_frames(&mut self.s, &self.items);
         }
         self.changed();
         self.sync_icons();
@@ -337,7 +302,6 @@ impl App {
         if let Some(o) = &self.options {
             o.mark(201, self.s.watch);
             o.mark(202, on);
-            o.mark(203, on && tools::instance_name().is_empty());
         }
     }
     pub unsafe fn refresh_panels(&self) {
@@ -382,7 +346,7 @@ impl App {
                         .layout
                         .frames
                         .iter()
-                        .filter(|f| !f.hidden && (!f.generated || self.s.organize))
+                        .filter(|f| !f.hidden && !f.generated)
                         .count(),
                     if self.s.organize {
                         "自动整理已启用"
@@ -537,28 +501,12 @@ impl App {
         let l = &s.layout;
         o.row(0, 0, 200, "登录 Windows 时启动", Some(o.initial_start));
         o.row(0, 1, 201, "监听桌面与映射文件夹的变化", Some(s.watch));
-        o.row(0, 2, 202, "自动整理桌面项目到分类分区", Some(s.organize));
-        o.row(
-            0,
-            3,
-            203,
-            "分区显示后隐藏 Windows 桌面图标，退出时恢复",
-            Some(s.hide_icons),
-        );
-        o.row(
-            0,
-            4,
-            360,
-            if tools::instance_name().is_empty() {
-                "立即整理桌面并隐藏原图标"
-            } else {
-                "整理此实例（保留系统图标）"
-            },
-            None,
-        );
-        o.row(0, 5, 362, "恢复 Windows 桌面并停止自动分区", None);
-        o.row(0, 6, 0, "立即整理按分类建立引用，保留原文件位置。", None);
-        o.row(0, 7, 20, "新建数据分区…", None);
+        o.row(0, 2, 202, "按规则自动整理到已有分区", Some(s.organize));
+        o.row(0, 3, 0, "按规则添加引用，保留桌面图标和文件位置。", None);
+        o.row(0, 4, 20, "1   新建数据分区…", None);
+        o.row(0, 5, 397, "2   设置匹配规则与目标分区…", None);
+        o.row(0, 6, 360, "按规则整理到已有分区", None);
+        o.row(0, 7, 362, "停止规则整理，保留手动项目", None);
         o.row(0, 8, 25, "新建映射分区…", None);
         o.row(1, 0, 204, "固定在桌面层", Some(l.pin_desktop));
         o.row(1, 1, 205, "分区自动吸附", Some(l.snap));
@@ -721,10 +669,7 @@ impl App {
         );
         o.row(9, 5, 382, "查看诊断日志", None);
         o.row(9, 6, 383, "检查更新（连接 GitHub）", None);
-        if !tools::instance_name().is_empty() {
-            EnableWindow(GetDlgItem(o.hw, 203), 0);
-            o.mark(203, false);
-        }
+
         o.page(0);
         self.options = Some(o);
         self.scan_status();
@@ -764,10 +709,19 @@ impl App {
             next.auto_move = false;
         }
         next.organize = o.check(202);
+        if next.organize
+            && !self.s.organize
+            && !effective_rules(&next, &next.rules)
+                .iter()
+                .any(|(_, g)| next.layout.accepts(g))
+        {
+            message("请先新建数据分区，再为它设置匹配规则。");
+            return false;
+        }
         if !next.organize && self.s.organize {
             next.auto_move = false;
         }
-        next.hide_icons = o.check(203);
+        next.hide_icons = false;
         next.single_click = o.check(210);
         next.show_dot = o.check(217);
         next.hotkeys = o.check(215);
@@ -820,7 +774,7 @@ impl App {
         let keys = next.hotkeys != self.s.hotkeys || next.bindings != self.s.bindings;
         self.checkpoint();
         self.s = next;
-        sync_frames(&mut self.s, &self.items);
+
         if keys {
             self.register_keys();
         }
@@ -862,12 +816,13 @@ impl App {
                     2 => self.close_options(),
                     202 => {
                         let on = o.check(202);
-                        o.mark(203, on);
+
                         if on {
                             o.mark(201, true)
                         }
                     }
-                    360 | 362 => self.organize_desktop(id == 360),
+                    397 => self.command(39, usize::MAX, None, &[]),
+                    360 | 362 => self.command(id, usize::MAX, None, &[]),
                     371 => self.edit(41, usize::MAX, None),
                     372 => self.restore_snapshot(),
                     388 if !self.smoke => {
@@ -1010,16 +965,21 @@ impl App {
         {
             return false;
         }
+        self.s.layout.ensure("自建分区");
+        self.s.rules = "name:示例 => 自建分区".into();
+        self.items[0].group = "自建分区".into();
+        self.items[0].matched_rule = true;
         self.options_event(WM_COMMAND, 360);
         self.rebuild();
-        let good = self.s.hide_icons
+        let good = !self.s.hide_icons
             && self.s.organize
-            && self.views.len() == 3
-            && self.views.iter().all(|v| !v.indices.is_empty());
+            && self.views.len() == 1
+            && self.views[0].indices == vec![0];
         self.options_event(WM_COMMAND, 362);
         self.rebuild();
         self.options_event(WM_COMMAND, 1);
-        good && self.views.is_empty()
+        good && self.views.len() == 1
+            && self.views[0].indices.is_empty()
             && !self.s.hide_icons
             && !self.s.organize
             && self.options.is_none()
@@ -1031,32 +991,29 @@ mod tests {
     #[test]
     fn opt_in_groups_and_restore() {
         let mut s = Settings::default();
-        let mut items = vec![
-            Item {
-                group: "文件夹".into(),
-                path: "work".into(),
-                ..Default::default()
-            },
-            Item {
-                group: "游戏".into(),
-                path: "game".into(),
-                ..Default::default()
-            },
-        ];
-        assert!(!sync_frames(&mut s, &items));
-        assert!(s.layout.frames.is_empty());
-        s.layout.ensure("自定义");
         s.organize = true;
-        assert!(sync_frames(&mut s, &items));
-        assert!(!sync_frames(&mut s, &items));
-        assert_eq!(s.layout.frames.len(), 3);
-        items.pop();
-        assert!(sync_frames(&mut s, &items));
-        assert_eq!(s.layout.frames.len(), 2);
+        let mut i = Item {
+            path: "work".into(),
+            group: "文件夹".into(),
+            matched_rule: true,
+            ..Default::default()
+        };
+        assert!(!included(&s, &i));
+        assert!(s.layout.frames.is_empty());
+        s.layout.ensure("工作");
+        assert!(!included(&s, &i));
+        s.layout.frames[0].tabs.push("文件夹".into());
+        assert!(included(&s, &i));
+        s.layout.frames[0].generated = true;
+        assert!(!included(&s, &i));
+        s.layout.frames[0].generated = false;
+        i.matched_rule = false;
+        assert!(!included(&s, &i));
         s.organize = false;
-        assert!(!included(&s, &items[0]));
-        s.layout.extra.push(items[0].path.clone());
-        assert!(included(&s, &items[0]));
+        i.matched_rule = true;
+        assert!(!included(&s, &i));
+        s.layout.manual.insert(i.path.clone(), "文件夹".into());
+        assert!(included(&s, &i));
     }
 }
 
@@ -1141,7 +1098,7 @@ impl App {
         self.checkpoint();
         self.s.layout = layout;
         self.s.organize = organized;
-        self.s.hide_icons &= organized;
+        self.s.hide_icons = false;
         self.s.auto_move = false;
         self.close_options();
         self.changed();

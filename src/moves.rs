@@ -274,7 +274,11 @@ impl Auto {
             let Some(&(first, last, old)) = self.pending.get(p) else {
                 continue;
             };
-            let Some(to) = self.routes.get(&item.group).filter(|_| eligible(item)) else {
+            let Some(to) = self
+                .routes
+                .get(&item.group)
+                .filter(|_| eligible(item) && item.matched_rule && s.layout.accepts(&item.group))
+            else {
                 self.pending.remove(p);
                 continue;
             };
@@ -323,7 +327,14 @@ fn stable_auto() {
     s.auto_move = true;
     s.move_to.insert("文件夹".into(), target.clone());
     let path = desk.join("资料");
-    let i = classify(&path, String::new(), true, &[], &s);
+    s.layout.ensure("文件夹");
+    let i = classify(
+        &path,
+        String::new(),
+        true,
+        &parse_rules("dir:* => 文件夹").unwrap(),
+        &s,
+    );
     let mut a = Auto::default();
     a.observe(&desk, &s, &[], 0);
     fs::create_dir(&path).unwrap();
@@ -360,8 +371,8 @@ pub fn preview_existing(desktop: &Path, s: &Settings, items: &[Item]) -> (Vec<Ca
             continue;
         };
         let result = (|| -> io::Result<_> {
-            if !eligible(it) {
-                return Err(io::Error::other("受保护的分类或低置信度"));
+            if !eligible(it) || !it.matched_rule || !s.layout.accepts(&it.group) {
+                return Err(io::Error::other("未命中已有分区规则，或属于受保护分类"));
             }
             valid_target(desktop, dir)?;
             let record = plan(&it.path, dir)?;
@@ -400,6 +411,7 @@ fn existing_preview_does_not_move_or_overwrite() {
     fs::create_dir_all(&desk).unwrap();
     fs::create_dir_all(&dest).unwrap();
     let mut s = Settings::default();
+    s.layout.ensure("资料");
     s.move_to.insert("资料".into(), dest.clone());
     let items: Vec<_> = ["report.txt", "conflict.txt", "tool.lnk"]
         .iter()
@@ -410,6 +422,7 @@ fn existing_preview_does_not_move_or_overwrite() {
                 path,
                 score: 100,
                 group: "资料".into(),
+                matched_rule: true,
                 ..Default::default()
             }
         })

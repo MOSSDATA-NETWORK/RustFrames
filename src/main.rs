@@ -342,15 +342,9 @@ impl App {
             }
         }
         self.scanned = true;
-        let updated = options::sync_frames(&mut self.s, &items);
         self.items = items;
         self.filter();
-        if updated {
-            self.save();
-            post(self.hub, REBUILD, 0, 0)
-        } else {
-            self.sync_icons()
-        }
+        self.sync_icons();
         unsafe { self.scan_status() }
     }
     fn filter(&mut self) {
@@ -609,9 +603,10 @@ impl App {
                     }
                     v.peek -= 1;
                     if v.peek == 0 && !self.hidden {
+                        ShowWindow(v.hw, SW_SHOWNOACTIVATE);
                         SetWindowPos(
                             v.hw,
-                            if self.s.layout.pin_desktop {
+                            if self.s.layout.pin_desktop && !self.smoke {
                                 shell::anchor()
                             } else {
                                 HWND_TOP
@@ -713,7 +708,7 @@ unsafe fn start() -> Result<i32, String> {
         let items = scan(&s, &mut Cache::default());
         let before = s.layout.frames.len();
         s.organize = true;
-        options::sync_frames(&mut s, &items);
+
         let matched = items
             .iter()
             .filter(|i| {
@@ -731,11 +726,13 @@ unsafe fn start() -> Result<i32, String> {
             .map_err(|e| e.to_string())?
             .with_extension("desktop-check.json");
         atomic(&file, report.to_string().as_bytes()).map_err(|e| e.to_string())?;
-        return Ok(if matched == items.len() && readable > 0 && before == 0 {
-            0
-        } else {
-            2
-        });
+        return Ok(
+            if matched == 0 && readable > 0 && before == 0 && s.layout.frames.is_empty() {
+                0
+            } else {
+                2
+            },
+        );
     }
     if args.get(1).is_some_and(|s| s == "--check-shell") {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
@@ -792,9 +789,8 @@ unsafe fn start() -> Result<i32, String> {
             s.hotkeys = false
         }
     }
-    let setup = !smoke
-        && (!s.setup_done
-            || (!s.organize && s.layout.frames.iter().all(|f| f.generated || f.hidden)));
+    let setup =
+        !smoke && (!s.setup_done || s.layout.frames.iter().all(|f| f.generated || f.hidden));
     if setup {
         s.setup_done = true;
     }
@@ -948,6 +944,7 @@ unsafe fn start() -> Result<i32, String> {
                         ("季度工作归档与交付", "Media"),
                     ] {
                         a.items.push(Item {
+                            matched_rule: true,
                             title: title.into(),
                             group: group.into(),
                             path: root.join(name),
@@ -959,6 +956,7 @@ unsafe fn start() -> Result<i32, String> {
             }
             for i in 0..if stress || benchmark { 20 } else { 1 } {
                 a.items.push(Item {
+                    matched_rule: true,
                     title: format!("示例 {i}"),
                     group: group.into(),
                     path: std::env::current_exe().unwrap(),

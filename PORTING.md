@@ -5,8 +5,8 @@
 | 上游入口 | Rust 对应实现 | 当前范围和差异 |
 |---|---|---|
 | OptionsFormManager、Search、Save | src/options.rs、src/ui.rs | 系统、浅色和深色外观，十分类、搜索、应用、保存、取消。Enter 逐项查找并标记匹配按钮。提供英文设置和自定义 JSON 词典，提示与部分菜单仍为中文 |
-| TrayManager、FrameManager.StartupData | src/main.rs、src/actions.rs | 托盘、选项、命名实例、按需建框。按用户要求不自动创建起始框 |
-| DesktopIconManager | src/shell.rs | Progman / WorkerW 图标列表、可选圆点、退出与异常恢复。真实资源管理器重启和多显示器切换需单独验证 |
+| TrayManager、FrameManager.StartupData | src/main.rs、src/actions.rs | 托盘、选项、命名实例、按需建框。只使用手动建立或导入的分区，规则不得创建框 |
+| DesktopIconManager | src/shell.rs | 按规则整理保留系统图标。手动隐藏独立确认，仅当前会话生效。Progman / WorkerW 图标列表、可选圆点、退出与异常恢复。真实资源管理器重启和多显示器切换需单独验证 |
 | DesktopFrameDraw、TitleEditing | src/drawing.rs、src/desktop.rs | 可选 Ctrl + Shift 拖动，Ctrl 单击标题，命名对话框。手势采用定时采样，仍可能与系统框选冲突 |
 | FrameManager.Tabs、Layouts | src/model.rs、src/actions.rs、src/options.rs | 手动标签、显示器布局、命名快照、快捷键。支持四边停靠、标题居中和项目计数，未复现全部标题特效 |
 | AutoOrganizeManager、OrganizerRuleStore | src/classify.rs、src/organizer.rs、src/moves.rs | 规则、预览、导入条件、同盘移动与逐项撤销。导入不启用磁盘操作。冲突跳过，不覆盖同名目标。文件夹、游戏及办公识别为扩展 |

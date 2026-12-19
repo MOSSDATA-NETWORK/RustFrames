@@ -191,12 +191,12 @@ unsafe fn background(h: HWND, dc: HDC, kind: usize, s: f32) {
         if page == 0 {
             field(
                 dc,
-                rect(px(228), px(86), px(510), px(177)),
+                rect(px(228), px(86), px(510), px(133)),
                 s,
                 p.card,
                 p.edge,
             );
-            for y in [130, 174, 218] {
+            for y in [130, 174] {
                 box_at(dc, rect(px(244), px(y), px(478), 1), 0, p.edge);
             }
         }
@@ -232,7 +232,7 @@ unsafe fn background(h: HWND, dc: HDC, kind: usize, s: f32) {
         if GetWindowLongPtrW(child, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
             let id = GetDlgCtrlID(child);
             if (kind == EDITOR && id == 3)
-                || (kind == RULES && matches!(id, 50 | 52..=55))
+                || (kind == RULES && matches!(id, 50 | 52 | 54))
                 || (kind == OPTIONS && matches!(id, 212 | 220..=222))
             {
                 let mut r = rect_of(child);
@@ -271,7 +271,7 @@ unsafe extern "system" fn surface(
                 p.card
             } else if role == OPTIONS && id == 14 {
                 p.side
-            } else if role == RULES && matches!(id, 51 | 57 | 58 | 59 | 60) {
+            } else if role == RULES && matches!(id, 51 | 53 | 55 | 57 | 58 | 59 | 60) {
                 p.card
             } else if m == WM_CTLCOLOREDIT || (role == EDITOR && id == 3) {
                 if role == RULES {
@@ -292,8 +292,8 @@ unsafe extern "system" fn surface(
             SetDCBrushColor(dc, rgb(surface));
             return GetStockObject(DC_BRUSH) as _;
         }
-        WM_COMMAND if role == RULES && (w & 65535) == 51 => {
-            redraw(GetDlgItem(h, 51));
+        WM_COMMAND if role == RULES && matches!(w & 65535, 51 | 53 | 55) => {
+            redraw(GetDlgItem(h, (w & 65535) as i32));
         }
         WM_COMMAND if matches!((w >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => {
             InvalidateRect(h, null(), 1);
@@ -351,7 +351,7 @@ unsafe extern "system" fn paint_button(
         }
         WM_LBUTTONUP | WM_KEYUP
             if GetWindowLongPtrW(h, GWL_STYLE) as u32 & 15 == BS_AUTOCHECKBOX as u32
-                && GetDlgCtrlID(h) != 51 =>
+                && !matches!(GetDlgCtrlID(h), 51 | 53 | 55) =>
         {
             let old = SendMessageW(h, BM_GETCHECK, 0, 0);
             let result = DefSubclassProc(h, m, w, l);
@@ -424,8 +424,8 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
     let width = r.right;
     let height = r.bottom;
     let inset = px(2);
-    let card = (200..=203).contains(&id) || choice && (1000..1200).contains(&id);
-    let bg = if id == 51 {
+    let card = (200..=202).contains(&id) || choice && (1000..1200).contains(&id);
+    let bg = if matches!(id, 51 | 53 | 55) {
         p.card
     } else if nav || id == 11 {
         p.side
@@ -450,7 +450,7 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
     let old = SelectObject(dc, f);
     let mut body = r;
     InflateRect(&mut body, -inset, -inset);
-    if id == 51 {
+    if matches!(id, 51 | 53 | 55) {
         field(dc, r, s, p.base, if focus { p.blue } else { p.edge });
         label(
             dc,

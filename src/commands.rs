@@ -121,7 +121,7 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
                     && options::included(s, i),
                 None => !i.portal,
             })
-            .map(|i| json!({"path":i.path,"name":i.title,"group":i.group,"score":i.score,"reason":i.reason}))
+            .map(|i| json!({"path":i.path,"name":i.title,"group":i.group,"score":i.score,"reason":i.reason,"destination":organizer::destination(s,&i)}))
             .collect::<Vec<_>>()
     };
     let live = if cfg!(feature = "pro") {

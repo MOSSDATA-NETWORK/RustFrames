@@ -140,17 +140,13 @@ impl App {
         let mut col = 0;
         let mut page = 0;
         let mut occupied = Vec::<[i32; 4]>::new();
-        for f in l
-            .frames
-            .iter()
-            .filter(|f| !f.hidden && (!f.generated || self.s.organize))
-        {
+        for f in l.frames.iter().filter(|f| !f.hidden && !f.generated) {
             if let Some(pos) = f.pos {
                 occupied.push(constrain(pos, f.dock));
             }
         }
         for (index, f) in l.frames.iter().enumerate() {
-            if f.hidden || (f.generated && !self.s.organize) {
+            if f.hidden || f.generated {
                 continue;
             }
             let t = f.theme.unwrap_or(l.theme);

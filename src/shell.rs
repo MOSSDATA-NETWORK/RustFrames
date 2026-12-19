@@ -446,9 +446,6 @@ impl App {
                 self.s.hide_icons = false;
                 self.sync_icons();
                 self.save();
-                if let Some(o) = &self.options {
-                    SendMessageW(GetDlgItem(o.hw, 203), BM_SETCHECK, 0, 0);
-                }
             }
             WM_RBUTTONUP => self.show_options(),
             _ => return None,

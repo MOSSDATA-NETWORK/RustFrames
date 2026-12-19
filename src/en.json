@@ -26,11 +26,6 @@
   "取消": "Cancel",
   "登录 Windows 时启动": "Start at sign-in",
   "监听桌面与映射文件夹的变化": "Watch desktop and linked folders",
-  "自动整理桌面项目到分类分区": "Organize desktop items automatically",
-  "分区显示后隐藏 Windows 桌面图标，退出时恢复": "Hide desktop icons until exit",
-  "立即整理桌面并隐藏原图标": "Organize now and hide desktop icons",
-  "恢复 Windows 桌面并停止自动分区": "Restore desktop and stop organizing",
-  "立即整理按分类建立引用，保留原文件位置。": "Organizing creates references. Files stay in place.",
   "新建数据分区…": "New data frame…",
   "新建映射分区…": "New portal…",
   "固定在桌面层": "Pin to desktop",
@@ -119,5 +114,13 @@
   "条件类型": "Match",
   "匹配值": "Value",
   "检查失效的外部引用…": "Check missing references…",
-  "选项": "Settings"
+  "选项": "Settings",
+  "按规则自动整理到已有分区": "Organize by rule into existing frames",
+  "按规则添加引用，保留桌面图标和文件位置。": "Rules add references and keep desktop icons visible.",
+  "1   新建数据分区…": "1   Create a data frame…",
+  "2   设置匹配规则与目标分区…": "2   Set rules and target frames…",
+  "按规则整理到已有分区": "Organize into existing frames",
+  "停止规则整理，保留手动项目": "Stop rules and keep manual items",
+  "设置匹配规则与目标分区…": "Set rules and target frames…",
+  "确认后按规则添加引用，不隐藏桌面图标。": "Keep desktop icons visible and add references."
 }

@@ -133,6 +133,18 @@ impl Default for Layout {
     }
 }
 impl Layout {
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        self.frames
+            .iter()
+            .filter(|f| f.ordinary() && !f.generated)
+            .flat_map(|f| {
+                std::iter::once(f.title.as_str()).chain(f.tabs.iter().map(String::as_str))
+            })
+    }
+    pub fn accepts(&self, group: &str) -> bool {
+        self.targets().any(|name| name == group)
+    }
+
     pub fn ensure(&mut self, t: &str) {
         if !self
             .frames
@@ -175,6 +187,8 @@ pub struct Settings {
     pub watch: bool,
     pub auto_move: bool,
     pub move_to: BTreeMap<String, PathBuf>,
+    // Explicit, session-only tray command. Ignore the old organizer's persisted flag.
+    #[serde(skip)]
     pub hide_icons: bool,
     pub show_dot: bool,
     pub last_display: String,
@@ -244,11 +258,12 @@ pub fn home() -> PathBuf {
 pub fn load(path: &Path) -> io::Result<Settings> {
     let raw: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
     let legacy = raw.get("organize").is_none();
+    let old_organizer = raw.get("hide_icons").is_some();
     let mut s: Settings = serde_json::from_value(raw)?;
     if legacy {
         // Keep old layouts intact. Empty, uncustomized RC2 starter groups
         // are generated frames, not user-authored frames.
-        s.organize = s.hide_icons;
+        s.organize = false;
         for f in &mut s.layout.frames {
             if crate::classify::legacy_category(&f.title)
                 && f.ordinary()
@@ -261,6 +276,12 @@ pub fn load(path: &Path) -> io::Result<Settings> {
             {
                 f.generated = true;
             }
+        }
+    }
+    if old_organizer {
+        s.auto_move = false;
+        if s.layout.targets().next().is_none() || s.rules.trim().is_empty() {
+            s.organize = false;
         }
     }
     for (l, _) in s.snapshots.values_mut() {
@@ -368,6 +389,22 @@ mod tests {
         assert!(!s.layout.frames[1..].iter().any(|f| f.generated));
         assert_eq!(s.layout.manual.len(), 1);
         assert_eq!(s.move_to.len(), 1);
+    }
+    #[test]
+    fn upgrade_does_not_hide_or_move() {
+        let path =
+            std::env::temp_dir().join(format!("rf-rc5-{}-{}.json", std::process::id(), now()));
+        let previous = serde_json::json!({"hide_icons":true,"organize":true,"auto_move":true,"rules":"ext:pdf => 工作","layout":{"frames":[{"title":"游戏","generated":true},{"title":"工作"}]}});
+        fs::write(&path, previous.to_string()).unwrap();
+        let s = load(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(!s.hide_icons && !s.auto_move);
+        assert!(s.organize);
+        assert_eq!(s.layout.targets().collect::<Vec<_>>(), vec!["工作"]);
+        assert!(serde_json::to_value(&s)
+            .unwrap()
+            .get("hide_icons")
+            .is_none());
     }
     #[test]
     fn bad_rule() {

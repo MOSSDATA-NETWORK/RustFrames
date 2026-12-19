@@ -11,7 +11,25 @@ unsafe fn value(h: HWND) -> String {
     decode(&b).trim().into()
 }
 unsafe fn set(h: HWND, s: &str) {
-    SetWindowTextW(h, wide(s).as_ptr());
+    if matches!(GetDlgCtrlID(h), 53 | 55) {
+        let n = SendMessageW(h, CB_FINDSTRINGEXACT, usize::MAX, wide(s).as_ptr() as _);
+        SendMessageW(h, CB_SETCURSEL, n as usize, 0);
+        redraw(h);
+    } else {
+        SetWindowTextW(h, wide(s).as_ptr());
+    }
+}
+pub fn destination<'a>(s: &Settings, i: &'a Item) -> Option<&'a str> {
+    if s.layout.accepts(&i.group)
+        && (i.matched_rule
+            || i.reason == "本次指定"
+            || s.layout.manual.contains_key(&i.path)
+            || s.layout.extra.contains(&i.path))
+    {
+        Some(&i.group)
+    } else {
+        None
+    }
 }
 fn preview(
     items: &[Item],
@@ -148,7 +166,7 @@ impl App {
         button(63, "删除", 206, 237, 84);
         button(64, "清空输入", 300, 237, 88);
         label("条件类型", 18, 287, 115);
-        label("匹配值", 155, 287, 222);
+        label("匹配值（如 pdf、游戏、办公）", 155, 287, 233);
         let combo = control(
             51,
             "COMBOBOX",
@@ -165,6 +183,7 @@ impl App {
             "文件夹名称",
             "程序目标",
             "所在路径",
+            "识别分类",
             "组合表达式",
         ] {
             SendMessageW(combo, CB_ADDSTRING, 0, wide(key).as_ptr() as _);
@@ -172,16 +191,32 @@ impl App {
         SendMessageW(combo, CB_SETCURSEL, 0, 0);
         let input = entry(52, 155, 311, 233);
         label("目标分区", 18, 355, 370);
-        entry(53, 18, 379, 370);
+        let picker = |id, x, w| {
+            let c = control(
+                id,
+                "COMBOBOX",
+                "",
+                CBS_DROPDOWNLIST as u32 | WS_VSCROLL | WS_TABSTOP,
+                x,
+                379,
+                w,
+                170,
+            );
+            for target in self.s.layout.targets() {
+                SendMessageW(c, CB_ADDSTRING, 0, wide(target).as_ptr() as _);
+            }
+            SendMessageW(c, CB_SETCURSEL, 0, 0);
+        };
+        picker(53, 18, 370);
         button(65, "添加规则", 18, 418, 180);
         button(66, "更新选中规则", 208, 418, 180);
-        label("预览    ·    文件名、分类与匹配依据", 412, 18, 404);
+        label("预览    ·    匹配项目与保留项目", 412, 18, 404);
         list(54, 412, 48, 400, 298);
         label("修正选中项目的分类", 412, 355, 400);
-        entry(55, 412, 379, 400);
+        picker(55, 412, 400);
         button(67, "指定分区", 412, 418, 191);
         button(68, "撤销本次指定", 613, 418, 199);
-        label("仅修改虚拟分区。实际移动需另外开启。", 18, 490, 430);
+        label("确认后按规则添加引用，不隐藏桌面图标。", 18, 490, 430);
         button(2, "取消", 520, 483, 128);
         button(1, "确认应用", 660, 483, 152);
         self.draft = Draft {
@@ -214,14 +249,14 @@ impl App {
         let mut j = sel(50);
         let row = sel(54);
         let draft = &mut self.draft;
-        let keys = ["name:", "ext:", "dir:", "target:", "path:", ""];
+        let keys = ["name:", "ext:", "dir:", "target:", "path:", "category:", ""];
         match id {
             50 => {
                 if let Some((k, v)) = draft.rules.get(j).and_then(|s| s.split_once("=>")) {
                     let n = if k.contains('&') {
-                        5
+                        6
                     } else {
-                        keys.iter().position(|p| k.starts_with(p)).unwrap_or(5)
+                        keys.iter().position(|p| k.starts_with(p)).unwrap_or(6)
                     };
                     SendMessageW(child(51), CB_SETCURSEL, n, 0);
                     set(child(52), k[keys[n].len()..].trim());
@@ -258,7 +293,12 @@ impl App {
                 let name = value(child(52));
                 let dest = value(child(53));
                 let text = format!("{}{} => {}", keys.get(k).unwrap_or(&""), name, dest);
-                if name.is_empty() || dest.is_empty() || parse_rules(&text).is_err() {
+                if name.is_empty()
+                    || name.starts_with('#')
+                    || !self.s.layout.accepts(&dest)
+                    || name.contains("=>")
+                    || parse_rules(&text).is_err()
+                {
                     message("请填写匹配条件和目标分区。");
                     return;
                 }
@@ -277,7 +317,7 @@ impl App {
                     let group = value(child(55));
                     if id == 68 {
                         draft.overrides.remove(&i.path);
-                    } else if !group.is_empty() {
+                    } else if self.s.layout.accepts(&group) {
                         draft.overrides.insert(i.path.clone(), group);
                     }
                 }
@@ -293,11 +333,12 @@ impl App {
                 draft
                     .items
                     .iter()
-                    .map(|i| {
-                        format!(
-                            "{}   →   {}    [{} · {}]",
-                            i.title, i.group, i.score, i.reason
-                        )
+                    .map(|i| match destination(&self.s, i) {
+                        Some(target) => format!("{}   →   {}    [{}]", i.title, target, i.reason),
+                        None if i.matched_rule => {
+                            format!("{}   ·   保留原位（分区不存在）", i.title)
+                        }
+                        None => format!("{}   ·   保留原位（识别为{}）", i.title, i.group),
                     })
                     .collect(),
             ),
@@ -313,6 +354,43 @@ impl App {
             redraw(c)
         }
     }
+}
+#[test]
+fn rules_require_an_existing_target() {
+    let mut s = Settings::default();
+    s.organize = true;
+    let input = [
+        "幻兽帕鲁.lnk",
+        "Microsoft Word.lnk",
+        "逆战.lnk",
+        "项目资料",
+        "个人.pdf",
+    ]
+    .map(|name| Item {
+        path: name.into(),
+        dir: name == "项目资料",
+        ..Default::default()
+    });
+    let rules = [
+        "category:游戏 => 休闲",
+        "category:办公 => 工作",
+        "dir:* => 工作",
+    ]
+    .map(String::from);
+    let items = preview(&input, &s, &rules, &Default::default());
+    assert!(items.iter().all(|i| !options::included(&s, i)));
+    assert!(s.layout.frames.is_empty());
+    s.layout.ensure("休闲");
+    s.layout.ensure("工作");
+    s.layout.ensure("文档");
+    let destinations = items.iter().map(|i| destination(&s, i)).collect::<Vec<_>>();
+    assert_eq!(
+        destinations,
+        vec![Some("休闲"), Some("工作"), Some("休闲"), Some("工作"), None]
+    );
+    assert!(!options::included(&s, &items[4]));
+    s.organize = false;
+    assert!(items.iter().all(|i| !options::included(&s, i)));
 }
 #[test]
 fn dry_run() {

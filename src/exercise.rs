@@ -29,9 +29,10 @@ impl App {
                     false
                 } else {
                     SetWindowTextW(GetDlgItem(dialog, 52), wide("示例").as_ptr());
-                    SetWindowTextW(GetDlgItem(dialog, 53), wide("预览目标").as_ptr());
+                    SendMessageW(GetDlgItem(dialog, 53), CB_SETCURSEL, 0, 0);
                     self.rule_event(65);
-                    let made = self.draft.rules.len() == 1;
+                    let made =
+                        self.draft.rules.len() == 1 && self.draft.rules[0].ends_with(DEFAULTS[0]);
                     self.finish(false);
                     valid && made && self.s.rules.is_empty()
                 }
@@ -120,7 +121,8 @@ impl App {
                 );
                 self.finish(true);
                 let changed = self.s.layout.icon == 52;
-                self.s.rules = "ext:pdf => 文档\ndir:项目 => 工作资料".into();
+                self.s.rules =
+                    "dir:项目 => 文件夹\ncategory:办公 => 办公\ncategory:游戏 => 游戏".into();
                 self.organizer();
                 self.draft.items = [
                     "季度报告.pdf",
@@ -137,9 +139,13 @@ impl App {
                 .collect();
                 self.rule_event(0);
                 changed
+                    && !self.draft.items[0].matched_rule
+                    && self.draft.items[1..]
+                        .iter()
+                        .all(|i| options::included(&self.s, i))
                     && self.draft.items.iter().map(|item| item.group.as_str()).eq([
                         "文档",
-                        "工作资料",
+                        "文件夹",
                         "办公",
                         "游戏",
                     ])
@@ -163,7 +169,8 @@ impl App {
                 return;
             }
         };
-        if !check {
+        if !check || self.failed {
+            let _=fs::write(std::env::current_exe().unwrap().with_extension("exercise-failure.txt"),format!("step={step} check={check} failed={} views={} painted={} organize={} hide={} options={}",self.failed,self.views.len(),self.painted,self.s.organize,self.s.hide_icons,self.options.is_some()));
             self.failed = true;
             KillTimer(self.hub, 27);
             self.shutdown();

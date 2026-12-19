@@ -21,6 +21,7 @@ pub struct Item {
     pub reason: String,
     pub dir: bool,
     pub portal: bool,
+    pub matched_rule: bool,
     pub bytes: u64,
     pub modified: u64,
 }
@@ -295,6 +296,8 @@ pub fn classify(
     {
         group = advanced_dir(p).into();
     }
+    let category = group.to_lowercase();
+    let mut matched_rule = false;
     if let Some(g) = s.layout.remembered.get(&key).filter(|_| !key.is_empty()) {
         group = g.clone();
         reason = "记忆"
@@ -302,7 +305,9 @@ pub fn classify(
     for (pattern, g) in rules {
         let matched = pattern.split('&').all(|k| {
             let k = k.trim();
-            if let Some(v) = k.strip_prefix("ext:") {
+            if let Some(v) = k.strip_prefix("category:") {
+                category == v || (v == "文件夹" && dir)
+            } else if let Some(v) = k.strip_prefix("ext:") {
                 !dir && extension_match(v.trim_start_matches('.'), &e)
             } else if let Some(v) = k.strip_prefix("dir:") {
                 dir && (v == "*" || name.contains(v))
@@ -318,12 +323,14 @@ pub fn classify(
         });
         if matched {
             group = g.clone();
+            matched_rule = true;
             reason = "规则";
             break;
         }
     }
     if let Some(g) = s.layout.manual.get(p) {
         group = g.clone();
+        matched_rule = false;
         reason = "手动"
     }
     if matches!(reason, "规则" | "手动" | "记忆") {
@@ -338,6 +345,7 @@ pub fn classify(
         reason: reason.into(),
         dir,
         portal: false,
+        matched_rule,
         bytes: 0,
         modified: 0,
     }

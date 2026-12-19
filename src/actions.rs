@@ -92,7 +92,7 @@ impl App {
                     .iter()
                     .enumerate()
                     .take(1000)
-                    .filter(|(_, a)| a.ordinary())
+                    .filter(|(_, a)| a.ordinary() && !a.generated)
                 {
                     add(sort, 1000 + j, &fr.title, i.group == fr.title)
                 }
@@ -110,20 +110,11 @@ impl App {
             sep(main);
         }
         add(main, 325, "选项（设置中心）…", false);
-        add(
-            main,
-            360,
-            if tools::instance_name().is_empty() {
-                "立即整理桌面并隐藏原图标"
-            } else {
-                "整理此实例（保留系统图标）"
-            },
-            false,
-        );
-        add(main, 39, "桌面整理规则…", false);
-        add(main, 361, "自动整理桌面", self.s.organize);
-        if self.s.hide_icons || self.s.organize {
-            add(main, 362, "恢复 Windows 桌面", false);
+        add(main, 20, "新建数据分区…", false);
+        add(main, 39, "设置匹配规则与目标分区…", false);
+        add(main, 361, "按规则自动整理到已有分区", self.s.organize);
+        if self.s.organize {
+            add(main, 362, "停止规则整理，保留手动项目", false);
         }
         sep(main);
         if self.pages > 1 {
@@ -153,7 +144,7 @@ impl App {
             false,
         );
         add(main, 7, "刷新分类", false);
-        add(main, 20, "新建分区…", false);
+
         add(main, 25, "映射目录…", false);
         if let Some(f) = f {
             let local = sub(main, &format!("分区 · {}", f.label()));
@@ -251,7 +242,13 @@ impl App {
         add(themes, 307, "套用自定义主题", false);
         add(themes, 308, "重排到主屏幕", false);
         let groups = sub(main, "分区与标签");
-        for (j, fr) in l.frames.iter().enumerate().take(1000) {
+        for (j, fr) in l
+            .frames
+            .iter()
+            .enumerate()
+            .take(1000)
+            .filter(|(_, f)| !f.generated)
+        {
             add(
                 groups,
                 2000 + j,
@@ -297,7 +294,7 @@ impl App {
         add(
             settings,
             330,
-            "运行时隐藏 Windows 桌面图标",
+            "手动隐藏所有图标，包括此电脑（本次运行）",
             self.s.hide_icons,
         );
         add(themes, 331, "分区对齐辅助线", l.guides);
@@ -447,7 +444,15 @@ impl App {
             373 => {
                 if let Some(v) = self.views.iter_mut().find(|v| v.index == idx) {
                     v.peek = 10;
-                    ShowWindow(v.hw, SW_HIDE);
+                    SetWindowPos(
+                        v.hw,
+                        null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
                     if !self.smoke {
                         if let Err(e) = shell::icons(false) {
                             message(&e)
@@ -481,7 +486,18 @@ impl App {
                 return;
             }
             360..=362 => {
-                self.organize_desktop(id == 360 || id == 361 && !self.s.organize);
+                let on = id == 360 || id == 361 && !self.s.organize;
+                if on && self.s.layout.targets().next().is_none() {
+                    self.edit(20, usize::MAX, None)
+                } else if on
+                    && !effective_rules(&self.s, &self.s.rules)
+                        .iter()
+                        .any(|(_, g)| self.s.layout.accepts(g))
+                {
+                    self.organizer()
+                } else {
+                    self.organize_desktop(on)
+                }
                 return;
             }
             #[cfg(feature = "pro")]
@@ -514,7 +530,11 @@ impl App {
                 return;
             }
             39 => {
-                self.organizer();
+                if self.s.layout.targets().next().is_none() {
+                    self.edit(20, usize::MAX, None)
+                } else {
+                    self.organizer()
+                }
                 return;
             }
             356 => {
@@ -572,6 +592,7 @@ impl App {
                 return;
             }
             330 => {
+                if !self.s.hide_icons && !yes("这会隐藏整张 Windows 桌面的图标，包括此电脑和回收站。按规则整理无需开启此功能。确认隐藏？"){return}
                 self.s.hide_icons = !self.s.hide_icons;
                 self.sync_icons();
                 self.save();
@@ -608,7 +629,7 @@ impl App {
                             let mut restored = s;
                             restored.move_to.clear();
                             restored.auto_move = false;
-                            restored.hide_icons = self.s.hide_icons;
+                            restored.hide_icons = false;
                             self.s = restored;
                             self.register_keys();
                             #[cfg(feature = "pro")]
@@ -633,6 +654,7 @@ impl App {
                         before.hotkeys != self.s.hotkeys || before.bindings != self.s.bindings;
                     let may_move = self.s.auto_move && self.s.move_to == before.move_to;
                     self.s = before;
+                    self.s.hide_icons = false;
                     self.s.auto_move &= may_move;
                     if keys {
                         self.register_keys();
@@ -840,14 +862,17 @@ impl App {
                 f.map(|f| f.portal_filter.clone()).unwrap_or_default(),
             ),
             41 => ("布局快照名称（包含分区、标签和桌面位置）", String::new()),
-            20 => ("新分区名称", String::new()),
+            20 => (
+                "创建数据分区。创建后选择「设置匹配规则与目标分区」",
+                String::new(),
+            ),
             36 => (
                 "分区标题（不改变分类规则）",
                 f.map(|f| f.caption.clone().unwrap_or_else(|| f.title.clone()))
                     .unwrap_or_default(),
             ),
             21 => (
-                "每行一条，按顺序匹配。例：dir:项目 => 工作资料    ext:pdf => 阅读",
+                "每行一条，目标须已创建。例：category:游戏 => 休闲    ext:pdf => 阅读",
                 self.s.rules.clone(),
             ),
             22 => (
@@ -1104,9 +1129,16 @@ impl App {
             let draft = std::mem::take(&mut self.draft);
             if ok {
                 self.checkpoint();
-                self.s.rules = draft.rules.join("\n");
+                let rules = draft.rules.join("\n");
+                if rules != self.s.rules || !draft.overrides.is_empty() {
+                    self.s.auto_move = false;
+                }
+                self.s.rules = rules;
                 self.s.layout.manual.extend(draft.overrides);
-                self.changed()
+                let active = effective_rules(&self.s, &self.s.rules)
+                    .iter()
+                    .any(|(_, g)| self.s.layout.accepts(g));
+                self.set_organizing(active);
             }
             return;
         }
@@ -1264,6 +1296,7 @@ impl App {
             }
             21 => {
                 parse_rules(s)?;
+                self.s.auto_move = false;
                 self.s.rules = s.into()
             }
             22 => {
@@ -1355,7 +1388,10 @@ impl App {
                 if !yes(&format!("导入 {} 个分区和 {} 个本地引用，跳过 {skipped} 个不可用或不支持的项目。将替换当前布局，可撤销。继续？",layout.frames.len(),layout.extra.len())){return Err("未导入布局".into())}
                 *l = layout;
             }
-            38 => self.s.rules = import_rules(Path::new(s.trim_matches('"')))?,
+            38 => {
+                self.s.auto_move = false;
+                self.s.rules = import_rules(Path::new(s.trim_matches('"')))?
+            }
             _ => {}
         }
         Ok(())
