@@ -115,10 +115,39 @@ impl Options {
         h: i32,
     ) -> HWND {
         let px = |n: i32| (n as f32 * self.scale).round() as i32;
-        let style = if self.custom && kind == "BUTTON" && (style == 0 || style == BS_FLAT as u32) {
-            BS_OWNERDRAW as u32
+        let style = if self.custom && kind == "EDIT" {
+            style & !WS_BORDER
         } else {
             style
+        };
+        let (x, y, w, h) = if self.custom && kind == "EDIT" && id != 10 {
+            (x + 6, y + 4, w - 12, h - 8)
+        } else {
+            (x, y, w, h)
+        };
+        let (x, y, w, h) = if self.custom && kind == "BUTTON" && (100..110).contains(&id) {
+            (12, y, 181, 40)
+        } else {
+            (x, y, w, h)
+        };
+        let (x, y, w, h) = if self.custom && kind == "BUTTON" && x == 224 {
+            (
+                234,
+                y + 5,
+                if page == 5 && matches!(id, 32 | 39) {
+                    348
+                } else {
+                    498
+                },
+                h,
+            )
+        } else {
+            (x, y, w, h)
+        };
+        let y = if self.custom && page == 5 && matches!(id, 21 | 364) {
+            y + 5
+        } else {
+            y
         };
         let c = CreateWindowExW(
             0,
@@ -143,6 +172,9 @@ impl Options {
             if id == 12 { self.heading } else { self.font } as _,
             1,
         );
+        if self.custom && kind == "BUTTON" {
+            ui::button(c, self.scale);
+        }
         if page != 99 {
             self.controls.push((page, c, label.into()));
         }
@@ -170,7 +202,7 @@ impl Options {
             if id == 0 { "STATIC" } else { "BUTTON" },
             label,
             if chk { BS_AUTOCHECKBOX as _ } else { 0 },
-            224,
+            if id == 0 { 234 } else { 224 },
             86 + 44 * y,
             if chk || id == 0 { 500 } else { 355 },
             34,
@@ -187,6 +219,8 @@ impl Options {
     }
     unsafe fn page(&mut self, page: usize) {
         self.page = page;
+        SetWindowLongPtrW(self.hw, GWLP_USERDATA, page as _);
+        InvalidateRect(self.hw, null(), 1);
         for &(p, c, _) in &self.controls {
             ShowWindow(c, if page == p { SW_SHOW } else { SW_HIDE });
         }
@@ -287,11 +321,23 @@ impl App {
             o.mark(203, on);
         }
     }
+    pub unsafe fn refresh_panels(&self) {
+        if let Some(o) = &self.options {
+            if o.custom {
+                ui::refresh(o.hw);
+            }
+        }
+        if let Some(e) = &self.editor {
+            ui::refresh(e.hw);
+        }
+    }
     pub unsafe fn close_options(&mut self) {
         if let Some(o) = self.options.take() {
             DestroyWindow(o.hw);
             DeleteObject(o.font);
             DeleteObject(o.heading);
+            ui::theme(self.s.interface_mode);
+            self.refresh_panels();
         }
     }
     pub unsafe fn scan_status(&self) {
@@ -368,6 +414,8 @@ impl App {
             message("选项窗口创建失败");
             return;
         }
+        ui::theme(self.s.interface_mode);
+        ui::attach(hw, ui::OPTIONS, scale, self.g.prefs.contrast.is_none());
         let font = CreateFontW(
             -px(14),
             0,
@@ -388,7 +436,7 @@ impl App {
             hw,
             font,
             heading: CreateFontW(
-                -px(19),
+                -px(21),
                 0,
                 0,
                 0,
@@ -409,18 +457,19 @@ impl App {
             page: 0,
             initial_start: !self.smoke && actions::startup(None),
         };
-        o.control(
+        let search = o.control(
             99,
             10,
             "EDIT",
             "",
             WS_BORDER | ES_AUTOHSCROLL as u32,
-            18,
-            18,
-            134,
-            29,
+            43,
+            23,
+            139,
+            22,
         );
-        o.control(99, 11, "BUTTON", "查找", 0, 155, 17, 46, 31);
+        SendMessageW(search, 5377, 1, wide("查找选项").as_ptr() as _);
+        o.control(99, 11, "BUTTON", "查找", 0, 18, 21, 25, 26);
         for (n, label) in PAGES.iter().enumerate() {
             o.control(
                 99,
@@ -434,9 +483,23 @@ impl App {
                 39,
             );
         }
-        o.control(99, 12, "STATIC", "", 0, 224, 22, 495, 28);
-        o.control(99, 13, "STATIC", "", 0, 224, 52, 506, 26);
-        o.control(99, 0, "STATIC", "Ctrl + F  查找选项", 0, 20, 523, 184, 26);
+        o.control(99, 12, "STATIC", "", 0, 232, 17, 240, 31);
+        o.control(99, 13, "STATIC", "", 0, 232, 52, 507, 26);
+        o.control(99, 14, "STATIC", "Ctrl + F   查找选项", 0, 24, 521, 167, 26);
+        for (i, title) in ["跟随系统", "浅色", "深色"].iter().enumerate() {
+            o.control(
+                99,
+                1200 + i as i32,
+                "BUTTON",
+                title,
+                BS_RADIOBUTTON as _,
+                493 + 82 * i as i32,
+                15,
+                82,
+                35,
+            );
+            o.mark(1200 + i as i32, self.s.interface_mode as usize == i);
+        }
         for (i, (id, title)) in [(3, "应用"), (1, "保存"), (2, "取消")].iter().enumerate() {
             o.control(
                 99,
@@ -640,6 +703,9 @@ impl App {
         };
         let mut next = self.s.clone();
         next.setup_done = true;
+        if let Some(n) = (0..=2).find(|n| o.check(1200 + n)) {
+            next.interface_mode = n as u8;
+        }
         next.roll_delay = delay;
         next.watch = o.check(201);
         if !next.watch {
@@ -718,7 +784,17 @@ impl App {
                 let o = self.options.as_mut()?;
                 match id {
                     10 if w >> 16 == EN_CHANGE as usize => o.find(false),
-                    11 => o.find(true),
+                    11 => {
+                        SetFocus(GetDlgItem(o.hw, 10));
+                        o.find(true)
+                    }
+                    1200..=1202 => {
+                        for n in 1200..=1202 {
+                            o.mark(n, n == id as i32);
+                        }
+                        ui::theme((id - 1200) as _);
+                        self.refresh_panels();
+                    }
                     1000..=1004 | 1100..=1104 => {
                         let base = if id < 1100 { 1000 } else { 1100 };
                         for n in base..base + 5 {
@@ -820,16 +896,26 @@ impl App {
             return false;
         }
         o.mark(210, true);
+        self.options_event(WM_COMMAND, 1202);
         self.options_event(WM_COMMAND, 1003);
         self.options_event(WM_COMMAND, 2);
-        if self.s.single_click || self.options.is_some() || self.s.layout.theme != 1 {
+        if self.s.interface_mode != 0
+            || self.s.single_click
+            || self.options.is_some()
+            || self.s.layout.theme != 1
+        {
             return false;
         }
         self.show_options();
         self.options.as_ref().unwrap().mark(210, true);
+        self.options_event(WM_COMMAND, 1201);
         self.options_event(WM_COMMAND, 1000);
         self.options_event(WM_COMMAND, 3);
-        if !self.s.single_click || self.options.is_none() || self.s.layout.theme != 0 {
+        if !self.s.single_click
+            || self.options.is_none()
+            || self.s.layout.theme != 0
+            || self.s.interface_mode != 1
+        {
             return false;
         }
         self.options_event(WM_COMMAND, 360);
@@ -880,76 +966,6 @@ mod tests {
         s.layout.extra.push(items[0].path.clone());
         assert!(included(&s, &items[0]));
     }
-}
-
-// Equivalent of OptionsFormManager.SetTabButtonColors. Keep the Win32 button
-// for keyboard activation, hit testing, focus and accessibility.
-pub unsafe fn draw_item(data: isize) -> isize {
-    use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
-    let d = &*(data as *const DRAWITEMSTRUCT);
-    let id = d.CtlID;
-    let nav = (100..110).contains(&id);
-    let active = GetWindowLongPtrW(d.hwndItem, GWLP_USERDATA) != 0;
-    let primary = active || matches!(id, 1 | 360);
-    let palette = [
-        0x1264ac_u32,
-        0xdaa520,
-        0x800080,
-        0x294a7a,
-        0x00bfff,
-        0xff1493,
-        0x8b4513,
-        0x1264ac,
-        0x228b22,
-        0xdc3545,
-    ];
-    let bg = if d.itemState & ODS_SELECTED != 0 {
-        0x18446c
-    } else if active && nav {
-        palette[(id - 100) as usize]
-    } else if primary {
-        palette[0]
-    } else if nav {
-        0xe6e8eb
-    } else {
-        0xeff2f7
-    };
-    let rgb = |v: u32| v.swap_bytes() >> 8;
-    let dc = d.hDC;
-    let restore = SaveDC(dc);
-    let brush = CreateSolidBrush(rgb(bg));
-    let mut r = d.rcItem;
-    FillRect(dc, &r, brush);
-    DeleteObject(brush);
-    SetBkMode(dc, TRANSPARENT as _);
-    let color = if primary && !matches!(bg, 0xdaa520 | 0x00bfff | 0xff1493) {
-        0xffffff
-    } else {
-        0x142032
-    };
-    SetTextColor(dc, rgb(color));
-    let font = SendMessageW(d.hwndItem, WM_GETFONT, 0, 0);
-    if font != 0 {
-        SelectObject(dc, font as _);
-    }
-    if nav {
-        r.left += (r.bottom - r.top) / 2;
-    }
-    let mut buf = wide(text(d.hwndItem));
-    DrawTextW(
-        dc,
-        buf.as_mut_ptr(),
-        -1,
-        &mut r,
-        DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | if nav { DT_LEFT } else { DT_CENTER },
-    );
-    if d.itemState & ODS_FOCUS != 0 {
-        let mut outline = d.rcItem;
-        InflateRect(&mut outline, -3, -3);
-        DrawFocusRect(dc, &outline);
-    }
-    RestoreDC(dc, restore);
-    1
 }
 
 // Ctrl/Alt, optional Shift and a single letter, digit or function key.
@@ -1009,7 +1025,7 @@ impl App {
             actions::add(menu, i + 1, &k.replace('&', "&&"), false);
         }
         let p = pointer();
-        let id = TrackPopupMenu(
+        let id = ui::popup(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
             p.x,

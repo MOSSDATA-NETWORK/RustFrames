@@ -2,7 +2,7 @@
 use super::*;
 impl App {
     pub unsafe fn exercise(&mut self) {
-        if (self.step <= 5 && self.views.len() != 3) || self.painted == 0 {
+        if (self.step <= 8 && self.views.len() != 3) || self.painted == 0 {
             self.failed = true;
             self.shutdown();
             return;
@@ -104,7 +104,59 @@ impl App {
                 self.rebuild();
                 ok
             }
-            5 => self.exercise_options(),
+            5 => {
+                self.edit(27, usize::MAX, None);
+                self.editor
+                    .as_ref()
+                    .is_some_and(|e| IsWindowVisible(e.hw) != 0 && IsWindowVisible(e.edit) != 0)
+            }
+            6 => {
+                let h = self.editor.as_ref().unwrap().hw;
+                SendMessageW(
+                    GetDlgItem(h, 401),
+                    windows_sys::Win32::UI::Controls::TBM_SETPOS,
+                    1,
+                    52,
+                );
+                self.finish(true);
+                let changed = self.s.layout.icon == 52;
+                self.s.rules = "ext:pdf => 文档\ndir:项目 => 工作资料".into();
+                self.organizer();
+                self.draft.items = [
+                    "季度报告.pdf",
+                    "项目资料",
+                    "Microsoft Word.lnk",
+                    "幻兽帕鲁.lnk",
+                ]
+                .into_iter()
+                .map(|name| Item {
+                    path: name.into(),
+                    dir: name == "项目资料",
+                    ..Default::default()
+                })
+                .collect();
+                self.rule_event(0);
+                changed
+                    && self.draft.items.iter().map(|item| item.group.as_str()).eq([
+                        "文档",
+                        "工作资料",
+                        "办公",
+                        "游戏",
+                    ])
+            }
+            7 => {
+                let visible = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| IsWindowVisible(e.hw) != 0);
+                self.finish(false);
+                self.edit(20, usize::MAX, None);
+                visible
+            }
+            8 => {
+                self.finish(false);
+                self.exercise_options()
+            }
             _ => {
                 KillTimer(self.hub, 27);
                 self.shutdown();

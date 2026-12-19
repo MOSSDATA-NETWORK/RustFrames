@@ -298,7 +298,7 @@ impl App {
         add(main, 324, "退出", false);
         let pt = pointer();
         SetForegroundWindow(self.hub);
-        let id = TrackPopupMenu(
+        let id = ui::popup(
             main,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
             pt.x,
@@ -783,63 +783,114 @@ impl App {
         let multi = matches!(kind, 31 | 32 | 21 | 24 | 28 | 37);
         let area = super::desktop::work(&rect_of(self.hub));
         let ww = 620;
-        let hh = if multi { 440 } else { 202 };
+        let hh = if kind == 27 {
+            382
+        } else if multi {
+            442
+        } else {
+            194
+        };
+        let scale = (GetDpiForSystem() as f32 / 96.)
+            .min((area.right - area.left - 24) as f32 / ww as f32)
+            .min((area.bottom - area.top - 70) as f32 / hh as f32);
+        let px = |v: i32| (v as f32 * scale).round() as i32;
+        let [x, y, w, h] = ui::dialog_position(area, ww, hh, scale);
+        let name = match kind {
+            19 => "搜索项目",
+            20 => "新建数据分区",
+            21 => "批量编辑规则",
+            24 => "便签",
+            25 => "映射文件夹",
+            27 => "分区外观",
+            31 => "移动预览",
+            32 => "移动目录",
+            35 => "导入布局",
+            36 => "重命名分区",
+            _ => "设置",
+        };
         let hw = CreateWindowExW(
             WS_EX_APPWINDOW,
             wide(ECLASS).as_ptr(),
-            wide(format!("{NAME}  /  设置")).as_ptr(),
-            WS_CAPTION | WS_SYSMENU,
-            (area.left + area.right - ww) / 2,
-            (area.top + area.bottom - hh) / 2,
-            ww,
-            hh,
+            wide(format!("{NAME}   ·   {name}")).as_ptr(),
+            WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            x,
+            y,
+            w,
+            h,
             null_mut(),
             null_mut(),
             instance(),
             null(),
         );
+        if hw.is_null() {
+            message("无法创建编辑窗口");
+            return;
+        }
+        let custom = self.g.prefs.contrast.is_none();
+        ui::attach(hw, ui::EDITOR, scale, custom);
+        let font = ui::dialog_font(hw, scale);
         let ctrl = |class: &str, text: &str, style: u32, x, y, w, h, id: usize| {
             let handle = CreateWindowExW(
                 0,
                 wide(class).as_ptr(),
                 wide(text).as_ptr(),
-                WS_CHILD | WS_VISIBLE | style,
-                x,
-                y,
-                w,
-                h,
+                WS_CHILD | WS_VISIBLE | if custom { style & !WS_BORDER } else { style },
+                px(x),
+                px(y),
+                px(w),
+                px(h),
                 hw,
                 id as _,
                 instance(),
                 null(),
             );
-            SendMessageW(handle, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as _, 1);
+            SendMessageW(handle, WM_SETFONT, font as _, 1);
+            if custom && class == "BUTTON" {
+                ui::button(handle, scale);
+            }
             handle
         };
-        ctrl("STATIC", hint, 0, 18, 18, 576, 30, 0);
-        let edit = ctrl(
-            "EDIT",
-            &value.replace("\r\n", "\n").replace('\n', "\r\n"),
-            WS_BORDER
-                | WS_TABSTOP
-                | if multi {
-                    WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
-                } else {
-                    ES_AUTOHSCROLL as u32
-                }
-                | if matches!(kind, 28 | 31) {
-                    ES_READONLY as u32
-                } else {
-                    0
-                },
-            18,
-            52,
+        ctrl(
+            "STATIC",
+            if kind == 27 {
+                "调整分区样式，确定后应用到桌面。"
+            } else {
+                hint
+            },
+            0,
+            25,
+            19,
             570,
-            hh - 165,
-            3,
+            47,
+            0,
         );
-        ctrl("BUTTON", "取消", WS_TABSTOP, 372, hh - 94, 102, 32, 2);
-        ctrl("BUTTON", "确定", WS_TABSTOP, 486, hh - 94, 102, 32, 1);
+        let edit = if kind == 27 {
+            ui::sliders(hw, l, scale, custom)
+        } else {
+            ctrl(
+                "EDIT",
+                &value.replace("\r\n", "\n").replace('\n', "\r\n"),
+                WS_BORDER
+                    | WS_TABSTOP
+                    | if multi {
+                        WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32
+                    } else {
+                        ES_AUTOHSCROLL as u32
+                    }
+                    | if matches!(kind, 28 | 31) {
+                        ES_READONLY as u32
+                    } else {
+                        0
+                    },
+                32,
+                if multi { 74 } else { 78 },
+                556,
+                if multi { hh - 146 } else { 26 },
+                3,
+            )
+        };
+        ctrl("BUTTON", "取消", WS_TABSTOP, 378, hh - 53, 102, 34, 2);
+        ctrl("BUTTON", "确定", WS_TABSTOP, 493, hh - 53, 102, 34, 1);
         self.editor = Some(Editor {
             hw,
             edit,
@@ -847,13 +898,17 @@ impl App {
             index,
             path,
         });
-        ShowWindow(hw, SW_SHOW);
-        SetForegroundWindow(hw);
+        ui::show(hw);
         SetFocus(edit);
-        SendMessageW(edit, 0xb1, 0, -1);
+        if kind != 27 {
+            SendMessageW(edit, 0xb1, 0, -1);
+        }
     }
     pub unsafe fn editor_event(&mut self, m: u32, w: usize) -> Option<isize> {
         match m {
+            WM_HSCROLL if self.editor.as_ref().is_some_and(|e| e.kind == 27) => {
+                ui::slider_values(self.editor.as_ref()?.hw);
+            }
             WM_COMMAND
                 if self.editor.as_ref().is_some_and(|e| e.kind == 39)
                     && matches!(w & 65535, 50 | 54 | 61..=68) =>
@@ -909,7 +964,11 @@ impl App {
         }
         let mut buf = vec![0; GetWindowTextLengthW(e.edit) as usize + 1];
         GetWindowTextW(e.edit, buf.as_mut_ptr(), buf.len() as _);
-        let value = decode(&buf);
+        let value = if e.kind == 27 {
+            ui::slider_values(e.hw)
+        } else {
+            decode(&buf)
+        };
         let s = value.trim();
         let j = e.index;
         if !ok || e.kind == 28 || e.kind == 0 {
@@ -950,7 +1009,7 @@ impl App {
                 } else {
                     let p = pointer();
                     SetForegroundWindow(self.hub);
-                    let id = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y, 0, self.hub, null());
+                    let id = ui::popup(menu, TPM_RETURNCMD, p.x, p.y, 0, self.hub, null());
                     if id > 0 {
                         open(&self.items[id as usize - 1].path)
                     }

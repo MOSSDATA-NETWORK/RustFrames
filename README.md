@@ -8,7 +8,7 @@ RustFrames is an independent Rust port and further development of [DesktopFrames
 
 ## 开始使用
 
-Windows 10 / 11 x64，0.3.0-rc.3。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
+Windows 10 / 11 x64，0.3.0-rc.4。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
 
 首次使用进入「选项」。新配置不预建分区，也不更改桌面文件或图标。右键托盘图标选择「选项」、再次启动同一版本或按 Ctrl + Alt + O 都可打开选项。双击托盘图标可切换全部分区的显示状态，无分区时直接打开选项。右键分区可临时查看后方桌面，10 秒后恢复。升级前请先从托盘退出旧版本，保留同目录的 .data 文件夹。
 
@@ -36,6 +36,8 @@ Windows 10 / 11 x64，0.3.0-rc.3。从 [GitHub Actions](https://github.com/MOSSD
 | 便签、倒计时、重复提醒、系统监控和命令行 | — | 支持 |
 
 ### 外观与布局
+
+RC4 参考 [apple-design-skill](https://github.com/dickwu/apple-design-skill) 调整了设置、规则编辑、外观滑块和右键菜单。界面可跟随 Windows，或单独选择浅色、深色。切换时可预览，取消会撤销未应用的改动。桌面分区的五套主题仍可独立选择。使用 Ctrl+F 搜索设置，Tab 移动焦点。关闭系统动画后，开关直接切换状态。确认操作使用 Windows 系统对话框。
 
 分区标题栏支持数量标记、按钮悬停反馈和长标题省略。关闭 Windows 动画效果后，分区过渡和图标缩放也会停用。右键分区进入「外观与主题」。滑入、渐显、缩放、回弹可独立切换。液态玻璃仅在标题工具栏使用本地静态壁纸折射和边缘高光，文件内容区使用平稳底色。关闭 Windows 透明效果后分区变为不透明，高对比度模式跟随系统窗口背景和文字色。不会采集其他应用的画面。动态壁纸、不同显示器使用不同壁纸、非填充缩放时可能存在偏差。低功耗模式关闭折射、动画和部分动态采样。
 

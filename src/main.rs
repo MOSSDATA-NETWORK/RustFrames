@@ -6,6 +6,7 @@ mod import;
 mod model;
 mod options;
 mod organizer;
+mod ui;
 use organizer::Draft;
 mod render;
 use classify::*;
@@ -439,6 +440,10 @@ impl App {
         });
     }
     unsafe fn hub_event(&mut self, m: u32, w: usize, l: isize) -> Option<isize> {
+        if matches!(m, WM_SETTINGCHANGE | WM_SYSCOLORCHANGE) {
+            ui::system_changed();
+            self.refresh_panels();
+        }
         match m {
             RETRY_WATCH => {
                 SetTimer(self.hub, 29, 30000, None);
@@ -636,13 +641,8 @@ impl App {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize {
-    if m == WM_DRAWITEM && w != 0 && l != 0 {
-        return options::draw_item(l);
-    }
-    if matches!(m, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) && w != 0 {
-        SetBkColor(w as _, GetSysColor(COLOR_WINDOW));
-        SetTextColor(w as _, GetSysColor(COLOR_WINDOWTEXT));
-        return GetSysColorBrush(COLOR_WINDOW) as _;
+    if w == 0 && matches!(m, WM_MEASUREITEM | WM_DRAWITEM) && ui::menu_message(m, l) {
+        return 1;
     }
     let result = APP.with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else {
@@ -764,6 +764,7 @@ unsafe fn start() -> Result<i32, String> {
     if smoke {
         s.organize = true
     }
+    ui::theme(s.interface_mode);
     let topology = shell::topology();
     let last = s.last_display.clone();
     if !last.is_empty() && last != topology {
@@ -951,6 +952,22 @@ unsafe fn start() -> Result<i32, String> {
     }
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        if msg.message == WM_KEYDOWN && matches!(msg.wParam, 9 | 27) {
+            let editor = APP.with(|a| {
+                a.borrow()
+                    .as_ref()
+                    .and_then(|a| a.editor.as_ref().map(|e| e.hw))
+            });
+            if let Some(hw) = editor.filter(|hw| IsChild(*hw, msg.hwnd) != 0) {
+                if msg.wParam == 27 {
+                    post(hw, WM_CLOSE, 0, 0);
+                    continue;
+                }
+                if IsDialogMessageW(hw, &msg) != 0 {
+                    continue;
+                }
+            }
+        }
         if options::keyboard(&msg) {
             continue;
         }
@@ -978,6 +995,7 @@ unsafe fn start() -> Result<i32, String> {
         UnhookWinEvent(shell_hook);
     }
     APP.with(|s| s.replace(None));
+    ui::shutdown();
     CoUninitialize();
     Ok(msg.wParam as _)
 }

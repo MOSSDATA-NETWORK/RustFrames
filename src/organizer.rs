@@ -41,29 +41,48 @@ impl App {
         }
         let area = desktop::work(&rect_of(self.hub));
         let scale = (GetDpiForSystem() as f32 / 96.)
-            .min((area.right - area.left) as f32 / 860.)
-            .min((area.bottom - area.top) as f32 / 590.);
-        let px = |n: i32| (n as f32 * scale) as i32;
+            .min((area.right - area.left - 24) as f32 / 850.)
+            .min((area.bottom - area.top - 70) as f32 / 553.);
+        let px = |n: i32| (n as f32 * scale).round() as i32;
+        let [x, y, w, hh] = ui::dialog_position(area, 850, 553, scale);
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             wide(ECLASS).as_ptr(),
-            wide("RustFrames    /    智能整理与预览").as_ptr(),
-            WS_CAPTION | WS_SYSMENU,
-            (area.left + area.right - px(850)) / 2,
-            (area.top + area.bottom - px(580)) / 2,
-            px(850),
-            px(580),
+            wide(format!("{NAME}   ·   桌面整理规则与预览")).as_ptr(),
+            WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            x,
+            y,
+            w,
+            hh,
             null_mut(),
             null_mut(),
             instance(),
             null(),
         );
+        if h.is_null() {
+            message("无法创建规则窗口");
+            return;
+        }
+        let custom = self.g.prefs.contrast.is_none();
+        ui::attach(h, ui::RULES, scale, custom);
+        let font = ui::dialog_font(h, scale);
         let control = |id: usize, class: &str, label: &str, style: u32, x, y, w, hh| {
+            let (x, w) = if x < 400 {
+                (x + 12, w - 16)
+            } else {
+                (x + 9, w)
+            };
+            let (x, y, w, hh) = if class == "EDIT" || class == "LISTBOX" {
+                (x + 6, y + 4, w - 12, hh - 8)
+            } else {
+                (x, y, w, hh)
+            };
+            let (x, y) = if y >= 480 { (x, y + 18) } else { (x, y) };
             let c = CreateWindowExW(
                 0,
                 wide(class).as_ptr(),
                 wide(label).as_ptr(),
-                WS_CHILD | WS_VISIBLE | style,
+                WS_CHILD | WS_VISIBLE | if custom { style & !WS_BORDER } else { style },
                 px(x),
                 px(y),
                 px(w),
@@ -73,11 +92,31 @@ impl App {
                 instance(),
                 null(),
             );
-            SendMessageW(c, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as _, 1);
+            SendMessageW(c, WM_SETFONT, font as _, 1);
+            if custom && matches!(class, "BUTTON" | "COMBOBOX") {
+                ui::button(c, scale);
+            }
             c
         };
         let button = |id, label, x, y, w| control(id, "BUTTON", label, WS_TABSTOP, x, y, w, 34);
-        let label = |text, x, y, w| control(0, "STATIC", text, 0, x, y, w, 24);
+        let label = |text, x, y, w| {
+            control(
+                if y >= 480 {
+                    0
+                } else if y < 30 {
+                    57
+                } else {
+                    59
+                },
+                "STATIC",
+                text,
+                0,
+                x,
+                if y < 30 { y + 5 } else { y },
+                w,
+                23,
+            )
+        };
         let entry = |id, x, y, w| {
             control(
                 id,
@@ -102,7 +141,7 @@ impl App {
                 hh,
             )
         };
-        label("01   分类规则    ·    优先匹配上方规则", 18, 18, 370);
+        label("分类规则    ·    从上到下匹配", 18, 18, 370);
         list(50, 18, 48, 370, 180);
         button(61, "上移", 18, 237, 84);
         button(62, "下移", 112, 237, 84);
@@ -114,7 +153,7 @@ impl App {
             51,
             "COMBOBOX",
             "",
-            CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
+            CBS_DROPDOWNLIST as u32 | WS_VSCROLL | WS_TABSTOP,
             18,
             311,
             125,
@@ -136,7 +175,7 @@ impl App {
         entry(53, 18, 379, 370);
         button(65, "添加规则", 18, 418, 180);
         button(66, "更新选中规则", 208, 418, 180);
-        label("02   预览    ·    文件名 / 分类 / 评分与依据", 412, 18, 404);
+        label("预览    ·    文件名、分类与匹配依据", 412, 18, 404);
         list(54, 412, 48, 400, 298);
         label("修正选中项目的分类", 412, 355, 400);
         entry(55, 412, 379, 400);
@@ -164,8 +203,7 @@ impl App {
             kind: 39,
         });
         self.rule_event(0);
-        ShowWindow(h, SW_SHOW);
-        SetForegroundWindow(h);
+        ui::show(h);
     }
     pub unsafe fn rule_event(&mut self, id: usize) {
         let Some(e) = self.editor.as_ref().filter(|e| e.kind == 39) else {

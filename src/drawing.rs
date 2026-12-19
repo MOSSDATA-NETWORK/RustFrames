@@ -105,7 +105,7 @@ impl App {
             actions::add(menu, 24, "新建便签…", false);
         }
         SetForegroundWindow(self.hub);
-        let id = TrackPopupMenu(
+        let id = ui::popup(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
             p.x,

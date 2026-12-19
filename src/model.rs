@@ -151,6 +151,7 @@ impl Layout {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub interface_mode: u8,
     pub draw_frames: bool,
     pub setup_done: bool,
     pub organize: bool,
@@ -179,6 +180,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            interface_mode: 0,
             draw_frames: false,
             setup_done: false,
             organize: false,
@@ -245,6 +247,7 @@ pub fn load(path: &Path) -> io::Result<Settings> {
     for (l, _) in s.snapshots.values_mut() {
         l.normalize()
     }
+    s.interface_mode = s.interface_mode.min(2);
     s.layout.normalize();
     for l in s.profiles.values_mut() {
         l.normalize()
