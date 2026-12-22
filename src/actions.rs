@@ -80,10 +80,11 @@ impl App {
         if let Some(i) = item.and_then(|i| self.items.get(i)) {
             add(main, 1, &format!("打开  {}", i.title), false);
             add(main, 2, "打开所在目录", false);
-            add(main, 385, "复制项目", false);
-            add(main, 387, "属性与快捷方式编辑…", false);
+            let item_actions = sub(main, "项目操作");
+            add(item_actions, 385, "复制项目", false);
+            add(item_actions, 387, "属性与快捷方式编辑…", false);
             if i.portal {
-                add(main, 381, "移到回收站…", false);
+                add(item_actions, 381, "移到回收站…", false);
             }
             if !i.portal {
                 let sort = sub(main, "归类并记住");
@@ -98,24 +99,21 @@ impl App {
                 }
                 add(sort, 3, "恢复自动判断", false);
                 if i.dir {
-                    add(main, 4, "映射此文件夹", false)
+                    add(item_actions, 4, "映射此文件夹", false)
                 }
                 if i.path.parent() == known(16).as_deref() {
-                    add(main, 23, "实际移动到目录…", false)
+                    add(item_actions, 23, "实际移动到目录…", false)
                 }
                 if l.extra.contains(&i.path) {
-                    add(main, 5, "移除外部引用", false)
+                    add(item_actions, 5, "移除外部引用", false)
                 }
             }
             sep(main);
         }
         add(main, 325, "选项（设置中心）…", false);
         add(main, 20, "新建数据分区…", false);
+        add(main, 25, "新建映射分区…", false);
         add(main, 39, "设置匹配规则与目标分区…", false);
-        add(main, 361, "按规则自动整理到已有分区", self.s.organize);
-        if self.s.organize {
-            add(main, 362, "停止规则整理，保留手动项目", false);
-        }
         sep(main);
         if self.pages > 1 {
             add(
@@ -145,7 +143,6 @@ impl App {
         );
         add(main, 7, "刷新分类", false);
 
-        add(main, 25, "映射目录…", false);
         if let Some(f) = f {
             let local = sub(main, &format!("分区 · {}", f.label()));
             add(local, 36, "重命名分区…    Ctrl + 单击标题", false);
@@ -266,8 +263,13 @@ impl App {
         }
         add(groups, 309, "恢复全部隐藏分区", false);
         let org = sub(main, "智能整理");
+        add(org, 361, "按规则自动整理到已有分区", self.s.organize);
+        if self.s.organize {
+            add(org, 362, "停止规则整理，保留手动项目", false);
+        }
         add(org, 310, "自动监听桌面和映射目录", self.s.watch);
         add(org, 39, "规则编辑与确认…", false);
+        sep(org);
         add(org, 32, "移动目标目录…", !self.s.move_to.is_empty());
         add(org, 31, "整理已有文件和文件夹（预览）…", false);
         add(org, 364, "自动移动新增项目", self.s.auto_move);
@@ -982,7 +984,7 @@ impl App {
             _ => "设置",
         };
         let hw = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_COMPOSITED,
             wide(ECLASS).as_ptr(),
             wide(format!("{NAME}   ·   {name}")).as_ptr(),
             WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,

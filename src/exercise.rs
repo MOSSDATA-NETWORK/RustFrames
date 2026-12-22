@@ -71,8 +71,20 @@ impl App {
                 self.s.layout.frames[0].collapsed = false;
                 self.s.layout.animate = true;
                 self.s.layout.motion = 3;
+                let handles: Vec<_> = self.views.iter().map(|v| v.hw).collect();
+                self.command(8, 0, None, &[]);
                 self.rebuild();
-                folded && ok
+                let stable = self.views.iter().map(|v| v.hw).eq(handles)
+                    && self.views.iter().all(|v| {
+                        let mut alpha = 0;
+                        v.transition.is_none()
+                            && IsWindowVisible(v.hw) != 0
+                            && GetLayeredWindowAttributes(v.hw, null_mut(), &mut alpha, null_mut())
+                                != 0
+                            && alpha != 0
+                    });
+                self.command(8, 0, None, &[]);
+                folded && ok && stable
             }
             3 => {
                 let ok = self.views.iter().all(|v| v.transition.is_none());

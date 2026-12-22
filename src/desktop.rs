@@ -90,24 +90,27 @@ fn constrain(p: [i32; 4], dock: u8) -> [i32; 4] {
         h,
     ]
 }
-unsafe fn shape(h: HWND, l: &Layout, f: &Frame, solid: bool) {
+unsafe fn decoration(h: HWND, l: &Layout, f: &Frame, solid: bool) -> (i32, i32, i32, u8) {
     let g = grid(h, l);
-    if g.w < 1 || g.h < 1 {
-        return;
-    }
     let theme = f.theme.unwrap_or(l.theme);
     let r = g.px(crate::render::frame_radius(l, theme)) * 2;
-    let region = CreateRoundRectRgn(0, 0, g.w + 1, g.h + 1, r.max(1), r.max(1));
-    if SetWindowRgn(h, region, 1) == 0 {
-        DeleteObject(region);
-    }
     let alpha = match theme {
         0 => l.alpha.saturating_add(18),
         1 => l.alpha.saturating_sub(36),
         2 => l.alpha.saturating_sub(16),
         _ => l.alpha,
     };
-    SetLayeredWindowAttributes(h, 0, if solid { 255 } else { alpha }, LWA_ALPHA);
+    (g.w, g.h, r, if solid { 255 } else { alpha })
+}
+unsafe fn apply_shape(h: HWND, (w, hh, r, alpha): (i32, i32, i32, u8)) {
+    if w < 1 || hh < 1 {
+        return;
+    }
+    let region = CreateRoundRectRgn(0, 0, w + 1, hh + 1, r.max(1), r.max(1));
+    if SetWindowRgn(h, region, 0) == 0 {
+        DeleteObject(region);
+    }
+    SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA);
 }
 impl App {
     pub unsafe fn rebuild(&mut self) {
@@ -119,10 +122,10 @@ impl App {
         } else {
             self.g.wall = None;
         }
-        for v in self.views.drain(..) {
-            portal::revoke(v.hw);
-            DestroyWindow(v.hw);
-        }
+        // Preserve layered HWNDs and Direct2D targets across edits. Recreating
+        // them would expose the desktop and restart the entrance transition.
+        let mut previous: std::collections::HashMap<_, _> =
+            self.views.drain(..).map(|v| (v.index, v)).collect();
         let l = &self.s.layout;
         let a = work(&RECT {
             left: 0,
@@ -216,51 +219,100 @@ impl App {
                 continue;
             }
             let [x0, y0, ww, hh] = pos;
-            let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                wide(FCLASS).as_ptr(),
-                wide(format!("{} · {}", NAME, f.label())).as_ptr(),
-                WS_POPUP | WS_CLIPCHILDREN,
-                x0,
-                y0,
-                ww,
-                hh,
-                null_mut(),
-                null_mut(),
-                instance(),
-                null(),
-            );
+            let retained = previous.remove(&index);
+            let fresh = retained.is_none();
+            let mut view = retained.unwrap_or_default();
+            let caption = format!("{} · {}", NAME, f.label());
+            let hwnd = if fresh {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    wide(FCLASS).as_ptr(),
+                    wide(&caption).as_ptr(),
+                    WS_POPUP | WS_CLIPCHILDREN,
+                    x0,
+                    y0,
+                    ww,
+                    hh,
+                    null_mut(),
+                    null_mut(),
+                    instance(),
+                    null(),
+                )
+            } else {
+                view.hw
+            };
             if hwnd.is_null() {
                 self.failed = true;
                 continue;
             }
-            if f.ordinary() {
-                DragAcceptFiles(hwnd, 1)
-            } else if let Some(path) = f.portal.as_ref().filter(|_| f.shell_drop && !self.smoke) {
-                if portal::register(hwnd, path).is_err() {
-                    message("无法启用文件夹拖放。该映射仍为只读。")
+            if !fresh {
+                if view.transition.take().is_some() {
+                    KillTimer(hwnd, 2);
+                    view.decoration = None;
+                }
+                if view.frame_name != caption {
+                    SetWindowTextW(hwnd, wide(&caption).as_ptr());
+                    view.canvas = None;
+                    view.peek = 0;
                 }
             }
-            if folded {
+            let requested = f.portal.as_ref().filter(|_| f.shell_drop && !self.smoke);
+            if view.drop_path.as_ref() != requested {
+                if view.drop_path.take().is_some() {
+                    portal::revoke(hwnd);
+                }
+                if let Some(path) = requested {
+                    if portal::register(hwnd, path).is_ok() {
+                        view.drop_path = Some(path.clone())
+                    } else {
+                        message("无法启用文件夹拖放。该映射仍为只读。")
+                    }
+                }
+            }
+            if view.accepts_files != f.ordinary() {
+                DragAcceptFiles(hwnd, f.ordinary() as _);
+            }
+            let (ww, hh) = if folded {
+                let g = grid(hwnd, l);
+                (if t == 4 { g.px(48) } else { ww }, g.head)
+            } else {
+                (ww, hh)
+            };
+            let current = rect_of(hwnd);
+            if (
+                current.left,
+                current.top,
+                current.right - current.left,
+                current.bottom - current.top,
+            ) != (x0, y0, ww, hh)
+            {
                 SetWindowPos(
                     hwnd,
                     null_mut(),
-                    0,
-                    0,
-                    if t == 4 { grid(hwnd, l).px(48) } else { ww },
-                    grid(hwnd, l).head,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    x0,
+                    y0,
+                    ww,
+                    hh,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                view.decoration = None;
             }
-            shape(hwnd, l, f, self.g.prefs.solid);
-            self.views.push(View {
-                hw: hwnd,
-                index,
-                folded,
-                ..Default::default()
-            });
-            if !self.hidden {
-                if (!self.smoke || self.exercise) && motion_enabled(l) {
+            let decor = decoration(hwnd, l, f, self.g.prefs.solid);
+            if view.decoration != Some(decor) {
+                apply_shape(hwnd, decor);
+            }
+            let restack = fresh || view.pinned != l.pin_desktop;
+            view.hw = hwnd;
+            view.index = index;
+            view.folded = folded;
+            view.pinned = l.pin_desktop;
+            view.frame_name = caption;
+            view.accepts_files = f.ordinary();
+            view.decoration = Some(decor);
+            let show = !self.hidden && view.peek == 0 && (restack || IsWindowVisible(hwnd) == 0);
+            self.views.push(view);
+            if show {
+                if fresh && (!self.smoke || self.exercise) && motion_enabled(l) {
                     let r = rect_of(hwnd);
                     let mut alpha = 255;
                     GetLayeredWindowAttributes(hwnd, null_mut(), &mut alpha, null_mut());
@@ -290,6 +342,12 @@ impl App {
                 );
             }
         }
+        for (_, v) in previous {
+            if v.drop_path.is_some() {
+                portal::revoke(v.hw);
+            }
+            DestroyWindow(v.hw);
+        }
         self.pages = page + 1;
         if self.page >= self.pages {
             self.page = 0;
@@ -299,9 +357,6 @@ impl App {
         self.filter();
         self.sync_icons();
         self.scan_status();
-        for v in &self.views {
-            post(v.hw, DECORATE, 0, 0)
-        }
     }
     fn launch(&mut self, idx: usize) {
         let Some(i) = self.items.get(idx) else { return };
@@ -382,7 +437,9 @@ impl App {
             hnew,
             SWP_NOACTIVATE,
         );
-        shape(h, l, f, self.g.prefs.solid);
+        let decor = decoration(h, l, f, self.g.prefs.solid);
+        apply_shape(h, decor);
+        self.views[k].decoration = Some(decor);
         redraw(h);
     }
     pub(super) unsafe fn render(&mut self, k: usize) {
@@ -584,7 +641,9 @@ impl App {
             WM_PAINT => self.render(k),
             WM_ERASEBKGND => return Some(1),
             WM_SIZE | DECORATE if v.transition.is_none() => {
-                shape(h, l, f, self.g.prefs.solid);
+                let decor = decoration(h, l, f, self.g.prefs.solid);
+                apply_shape(h, decor);
+                self.views[k].decoration = Some(decor);
                 redraw(h);
             }
             WM_GETMINMAXINFO => {

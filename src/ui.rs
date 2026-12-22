@@ -176,6 +176,60 @@ pub unsafe fn button(h: HWND, s: f32) {
     SetWindowSubclass(h, Some(paint_button), 1, s.to_bits() as _);
 }
 
+pub const CENTER_LABEL: u32 = 0x200; // SS_CENTERIMAGE
+
+// A row group shares one surface and internal hairlines. Keep the native
+// buttons as independent focus and accessibility targets.
+pub fn groups(page: usize) -> &'static [(i32, i32)] {
+    match page {
+        0 => &[(0, 2), (4, 5)],
+        1 => &[(0, 2), (3, 6), (7, 8)],
+        2 => &[(0, 4), (5, 6), (7, 8)],
+        3 => &[(0, 0), (1, 5), (6, 7)],
+        4 => &[(0, 1)],
+        5 if cfg!(feature = "pro") => &[(2, 4), (5, 6), (7, 8)],
+        5 => &[(2, 4)],
+        6 => &[(0, 0)],
+        7 if cfg!(feature = "pro") => &[(1, 2), (3, 3)],
+        7 => &[(1, 1), (3, 3)],
+        8 => &[(0, 2), (3, 4)],
+        9 => &[(1, 3), (4, 6)],
+        _ => &[],
+    }
+}
+pub unsafe fn search_field(h: HWND) {
+    SetWindowSubclass(h, Some(search_cue), 1, 0);
+}
+unsafe extern "system" fn search_cue(
+    h: HWND,
+    m: u32,
+    w: usize,
+    l: isize,
+    id: usize,
+    _: usize,
+) -> isize {
+    if m == WM_NCDESTROY {
+        RemoveWindowSubclass(h, Some(search_cue), id);
+    }
+    let result = DefSubclassProc(h, m, w, l);
+    if matches!(m, WM_SETFOCUS | WM_KILLFOCUS) {
+        InvalidateRect(h, null(), 1);
+    }
+    if matches!(m, WM_PAINT | WM_PRINTCLIENT) && GetFocus() != h && GetWindowTextLengthW(h) == 0 {
+        let dc = if m == WM_PAINT { GetDC(h) } else { w as HDC };
+        if !dc.is_null() {
+            let save = SaveDC(dc);
+            SelectObject(dc, SendMessageW(h, WM_GETFONT, 0, 0) as _);
+            label(dc, client(h), tr("查找选项"), colors().muted, DT_LEFT);
+            RestoreDC(dc, save);
+            if m == WM_PAINT {
+                ReleaseDC(h, dc);
+            }
+        }
+    }
+    result
+}
+
 unsafe fn background(h: HWND, dc: HDC, kind: usize, s: f32) {
     let p = colors();
     let px = |x: i32| (x as f32 * s).round() as i32;
@@ -184,35 +238,28 @@ unsafe fn background(h: HWND, dc: HDC, kind: usize, s: f32) {
     if kind == OPTIONS {
         box_at(dc, rect(0, 0, px(205), area.bottom), 0, p.side);
         box_at(dc, rect(px(205), 0, 1, area.bottom), 0, p.edge);
-        field(dc, rect(px(14), px(17), px(177), px(34)), s, p.card, p.edge);
+        let edge = if GetFocus() == GetDlgItem(h, 10) {
+            p.blue
+        } else {
+            p.edge
+        };
+        field(dc, rect(px(14), px(17), px(177), px(34)), s, p.card, edge);
 
         box_at(dc, rect(px(229), px(493), px(509), 1), 0, p.edge);
         let page = GetWindowLongPtrW(h, GWLP_USERDATA);
-        if page == 0 {
+        for &(first, last) in groups(page as usize) {
+            let top = px(88 + 44 * first);
+            let bottom = px(128 + 44 * last);
             field(
                 dc,
-                rect(px(228), px(86), px(510), px(133)),
+                rect(px(228), top, px(510), bottom - top),
                 s,
                 p.card,
                 p.edge,
             );
-            for y in [130, 174] {
-                box_at(dc, rect(px(244), px(y), px(478), 1), 0, p.edge);
+            for row in first..last {
+                box_at(dc, rect(px(244), px(130 + 44 * row), px(478), 1), 0, p.edge);
             }
-        }
-        if page == 2 || page == 3 {
-            field(
-                dc,
-                rect(
-                    px(228),
-                    px(if page == 2 { 86 } else { 130 }),
-                    px(510),
-                    px(221),
-                ),
-                s,
-                p.card,
-                p.edge,
-            );
         }
     }
     if kind == RULES {
@@ -315,6 +362,11 @@ unsafe extern "system" fn paint_button(
     bits: usize,
 ) -> isize {
     match m {
+        WM_LBUTTONDOWN => {
+            // Mouse selection has its own highlight. Keep keyboard focus cues
+            // available when the user next navigates via Tab.
+            SendMessageW(GetParent(h), WM_CHANGEUISTATE, (1 << 16) | 1, 0);
+        }
         WM_PAINT | WM_PRINTCLIENT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let dc = if m == WM_PAINT {
@@ -424,10 +476,12 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
     let width = r.right;
     let height = r.bottom;
     let inset = px(2);
-    let card = (200..=202).contains(&id) || choice && (1000..1200).contains(&id);
+    let card = !nav && GetWindowLongPtrW(h, GWLP_USERDATA) == 2;
     let bg = if matches!(id, 51 | 53 | 55) {
         p.card
-    } else if nav || id == 11 {
+    } else if id == 11 {
+        p.card
+    } else if nav {
         p.side
     } else if card || (61..=68).contains(&id) {
         p.card
@@ -485,7 +539,13 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
                 dc,
                 body,
                 px(9),
-                if on || pressed { p.blue } else { p.hover },
+                if on {
+                    p.blue
+                } else if pressed {
+                    p.edge
+                } else {
+                    p.hover
+                },
             );
         }
         let icon = rect(px(11), (height - px(23)) / 2, px(23), px(23));
@@ -495,7 +555,7 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
             dc,
             rect(px(44), 0, width - px(50), height),
             &title,
-            if on || pressed { 0xffffff } else { p.ink },
+            if on { 0xffffff } else { p.ink },
             DT_LEFT,
         );
     } else if id >= 1200 {
@@ -546,10 +606,31 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
                 if NIGHT.get() { 0x69b6ff } else { p.blue },
             );
         }
+    } else if card {
+        if pressed || hot {
+            box_at(dc, body, px(7), if pressed { p.edge } else { p.soft });
+        }
+        label(
+            dc,
+            rect(px(10), 0, width - px(48), height),
+            &title,
+            p.ink,
+            DT_LEFT,
+        );
+        glyph(
+            dc,
+            rect(width - px(39), 0, px(24), height),
+            s,
+            11,
+            "\u{e76c}",
+            p.muted,
+        );
     } else {
         let primary = id == 1 || id == 360 || on;
-        let bg = if pressed {
+        let bg = if pressed && primary {
             0x054c9c
+        } else if pressed {
+            p.edge
         } else if primary {
             if hot {
                 0x0058ba
@@ -565,7 +646,7 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
         } else {
             p.card
         };
-        let ink = if primary || pressed {
+        let ink = if primary {
             0xffffff
         } else if id == 63 {
             if NIGHT.get() {
@@ -576,7 +657,7 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
         } else {
             p.ink
         };
-        if primary || pressed {
+        if primary {
             box_at(dc, body, px(9), bg)
         } else {
             field(dc, body, s, bg, p.edge)
@@ -617,10 +698,31 @@ unsafe fn button_face(h: HWND, dc: HDC, r: RECT, s: f32) {
             p.blue,
         );
     }
-    if focus {
+    if focus && SendMessageW(h, WM_QUERYUISTATE, 0, 0) & 1 == 0 {
         let mut outline = body;
         InflateRect(&mut outline, -px(3), -px(3));
-        DrawFocusRect(dc, &outline);
+        let stroke = if (nav && on) || matches!(id, 1 | 360) {
+            0xffffff
+        } else if NIGHT.get() {
+            0x69b6ff
+        } else {
+            p.blue
+        };
+        let pen = CreatePen(PS_SOLID, px(1).max(1), rgb(stroke));
+        let prev = SelectObject(dc, pen);
+        let brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+        RoundRect(
+            dc,
+            outline.left,
+            outline.top,
+            outline.right,
+            outline.bottom,
+            px(11),
+            px(11),
+        );
+        SelectObject(dc, brush);
+        SelectObject(dc, prev);
+        DeleteObject(pen);
     }
     SelectObject(dc, old);
     DeleteObject(f);
@@ -813,6 +915,7 @@ use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_GRAYED, ODS_SELECTED, ODT_MENU,
 };
 struct MenuRow {
+    icon: Option<&'static str>,
     title: String,
     checked: bool,
     separator: bool,
@@ -842,6 +945,21 @@ unsafe fn style_menu(menu: HMENU, scale: f32, dc: HDC, rows: &mut Vec<MenuRow>, 
             style_menu(item.hSubMenu, scale, dc, rows, brush);
         }
         let title = decode(&buffer).replace("&&", "&");
+        let icon = match GetMenuItemID(menu, i) {
+            325 => Some("\u{e713}"),
+            20 => Some("\u{e710}"),
+            25 => Some("\u{e8b7}"),
+            39 => Some("\u{e8fd}"),
+            6 => Some("\u{e721}"),
+            7 => Some("\u{e72c}"),
+            322 => Some("\u{e7a7}"),
+            323 => Some("\u{e7b3}"),
+            324 => Some("\u{e8bb}"),
+            385 => Some("\u{e8c8}"),
+            387 => Some("\u{e946}"),
+            381 => Some("\u{e74d}"),
+            _ => None,
+        };
         let separator = item.fType & MFT_SEPARATOR != 0;
         let mut bounds = rect(0, 0, 0, 0);
         DrawTextW(
@@ -857,6 +975,7 @@ unsafe fn style_menu(menu: HMENU, scale: f32, dc: HDC, rows: &mut Vec<MenuRow>, 
         item.fType |= MFT_OWNERDRAW;
         if SetMenuItemInfoW(menu, i as _, 1, &item) != 0 {
             rows.push(MenuRow {
+                icon,
                 title,
                 checked: item.fState & MFS_CHECKED != 0,
                 separator,
@@ -875,6 +994,7 @@ pub unsafe fn popup(
     owner: HWND,
     exclude: *const RECT,
 ) -> i32 {
+    let flags = flags | TPM_NOANIMATION;
     if desktop::DisplayPrefs::read().contrast.is_some() {
         return TrackPopupMenu(menu, flags, x, y, reserved, owner, exclude);
     }
@@ -922,55 +1042,86 @@ pub unsafe fn menu_message(m: u32, l: isize) -> bool {
         let Some(row) = rows.get(d.itemData.wrapping_sub(COOKIE)) else {
             return false;
         };
-        let px = |v: i32| (v as f32 * row.scale).round() as i32;
-        let p = colors();
-        let dc = d.hDC;
-        let mut r = d.rcItem;
-        let restore = SaveDC(dc);
-        box_at(dc, r, 0, p.card);
-        if row.separator {
-            let y = (r.top + r.bottom) / 2;
-            box_at(
-                dc,
-                rect(r.left + px(12), y, r.right - r.left - px(24), 1),
-                0,
-                p.edge,
-            );
-        } else {
-            let selected = d.itemState & ODS_SELECTED != 0;
-            let disabled = d.itemState & (ODS_DISABLED | ODS_GRAYED) != 0;
-            let ink = if disabled {
-                p.muted
-            } else if selected {
-                0xffffff
-            } else {
-                p.ink
-            };
-            InflateRect(&mut r, -px(4), -1);
-            if selected {
-                box_at(dc, r, px(6), p.blue);
-            }
-            if row.checked {
-                glyph(
-                    dc,
-                    rect(r.left, r.top, px(24), r.bottom - r.top),
-                    row.scale,
-                    13,
-                    "\u{e73e}",
-                    ink,
-                );
-            }
-            r.left += px(25);
-            r.right -= px(15);
-            let f = font(row.scale, 14, false, false);
-            let old = SelectObject(dc, f);
-            label(dc, r, &row.title, ink, DT_LEFT);
-            SelectObject(dc, old);
-            DeleteObject(f);
+        // WM_DRAWITEM points at the live popup. Compose the full row before
+        // replacing its previous highlight, text and checkmark in one blit.
+        let r = d.rcItem;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return true;
         }
-        RestoreDC(dc, restore);
+        let mem = CreateCompatibleDC(d.hDC);
+        let bmp = CreateCompatibleBitmap(d.hDC, w, h);
+        if mem.is_null() || bmp.is_null() {
+            draw_menu_row(d.hDC, r, row, d.itemState);
+        } else {
+            let old = SelectObject(mem, bmp);
+            draw_menu_row(mem, rect(0, 0, w, h), row, d.itemState);
+            BitBlt(d.hDC, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+        }
+        if !bmp.is_null() {
+            DeleteObject(bmp);
+        }
+        if !mem.is_null() {
+            DeleteDC(mem);
+        }
         true
     })
+}
+unsafe fn draw_menu_row(dc: HDC, mut r: RECT, row: &MenuRow, state: u32) {
+    let px = |v: i32| (v as f32 * row.scale).round() as i32;
+    let p = colors();
+    let restore = SaveDC(dc);
+    box_at(dc, r, 0, p.card);
+    if row.separator {
+        let y = (r.top + r.bottom) / 2;
+        box_at(
+            dc,
+            rect(r.left + px(12), y, r.right - r.left - px(24), 1),
+            0,
+            p.edge,
+        );
+    } else {
+        let selected = state & ODS_SELECTED != 0;
+        let disabled = state & (ODS_DISABLED | ODS_GRAYED) != 0;
+        let ink = if disabled {
+            p.muted
+        } else if selected {
+            0xffffff
+        } else {
+            p.ink
+        };
+        InflateRect(&mut r, -px(4), -1);
+        if selected {
+            box_at(dc, r, px(6), p.blue);
+        }
+        if row.checked || row.icon.is_some() {
+            glyph(
+                dc,
+                rect(r.left, r.top, px(24), r.bottom - r.top),
+                row.scale,
+                13,
+                if row.checked {
+                    "\u{e73e}"
+                } else {
+                    row.icon.unwrap_or("")
+                },
+                if row.checked || selected {
+                    ink
+                } else {
+                    p.muted
+                },
+            );
+        }
+        r.left += px(25);
+        r.right -= px(15);
+        let f = font(row.scale, 14, false, false);
+        let old = SelectObject(dc, f);
+        label(dc, r, &row.title, ink, DT_LEFT);
+        SelectObject(dc, old);
+        DeleteObject(f);
+    }
+    RestoreDC(dc, restore);
 }
 
 // Antialiased corners on Win32 dialog DCs. Desktop frames continue to use

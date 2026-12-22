@@ -93,24 +93,23 @@ impl Options {
         } else {
             (x, y, w, h)
         };
+        let grouped = self.custom
+            && kind == "BUTTON"
+            && ui::groups(page)
+                .iter()
+                .any(|&(a, b)| (a..=b).contains(&((y - 86) / 44)));
         let (x, y, w, h) = if self.custom && kind == "BUTTON" && x == 224 {
-            (
-                234,
-                y + 5,
-                if page == 5 && matches!(id, 32 | 39) {
-                    348
-                } else {
-                    498
-                },
-                h,
-            )
+            if grouped {
+                (234, y + 5, 498, h)
+            } else if page == 5 && matches!(id, 32 | 39) {
+                (226, y + 3, 362, 38)
+            } else {
+                (226, y + 3, 514, 38)
+            }
+        } else if self.custom && page == 5 && matches!(id, 21 | 364) {
+            (593, y + 3, 147, 38)
         } else {
             (x, y, w, h)
-        };
-        let y = if self.custom && page == 5 && matches!(id, 21 | 364) {
-            y + 5
-        } else {
-            y
         };
         let c = CreateWindowExW(
             0,
@@ -136,6 +135,9 @@ impl Options {
             1,
         );
         if self.custom && kind == "BUTTON" {
+            if grouped {
+                SetWindowLongPtrW(c, GWLP_USERDATA, 2);
+            }
             ui::button(c, self.scale);
         }
         if page != 99 {
@@ -164,7 +166,13 @@ impl Options {
             id,
             if id == 0 { "STATIC" } else { "BUTTON" },
             label,
-            if chk { BS_AUTOCHECKBOX as _ } else { 0 },
+            if chk {
+                BS_AUTOCHECKBOX as _
+            } else if id == 0 {
+                ui::CENTER_LABEL
+            } else {
+                0
+            },
             if id == 0 { 234 } else { 224 },
             86 + 44 * y,
             if chk || id == 0 { 500 } else { 355 },
@@ -181,19 +189,61 @@ impl Options {
         SendMessageW(GetDlgItem(self.hw, id), BM_SETCHECK, on as _, 0);
     }
     unsafe fn page(&mut self, page: usize) {
-        self.page = page;
-        SetWindowLongPtrW(self.hw, GWLP_USERDATA, page as _);
-        InvalidateRect(self.hw, null(), 1);
+        let old = std::mem::replace(&mut self.page, page);
+        let key = wide("rf.match");
+        let mut changes = Vec::new();
         for &(p, c, _) in &self.controls {
-            RemovePropW(c, wide("rf.match").as_ptr());
-            InvalidateRect(c, null(), 1);
-            ShowWindow(c, if page == p { SW_SHOW } else { SW_HIDE });
+            if !RemovePropW(c, key.as_ptr()).is_null() {
+                redraw(c)
+            }
+            let visible = GetWindowLongPtrW(c, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+            if visible != (p == page) {
+                changes.push((c, p == page));
+            }
         }
-        SetWindowTextW(GetDlgItem(self.hw, 12), wide(tr(PAGES[page])).as_ptr());
-        for n in 0..PAGES.len() {
-            let button = GetDlgItem(self.hw, 100 + n as i32);
-            SetWindowLongPtrW(button, GWLP_USERDATA, (n == page) as _);
-            InvalidateRect(button, null(), 1);
+        if old != page || !changes.is_empty() {
+            SetWindowLongPtrW(self.hw, GWLP_USERDATA, page as _);
+            // Swap the two sets of controls without exposing an empty page.
+            let mut batch = BeginDeferWindowPos(changes.len() as _);
+            for &(c, show) in &changes {
+                if batch.is_null() {
+                    break;
+                }
+                let flags = SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | SWP_NOREDRAW
+                    | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+                batch = DeferWindowPos(batch, c, null_mut(), 0, 0, 0, 0, flags);
+            }
+            if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+                for &(c, show) in &changes {
+                    ShowWindow(c, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                }
+            }
+            for n in [old, page] {
+                let button = GetDlgItem(self.hw, 100 + n as i32);
+                SetWindowLongPtrW(button, GWLP_USERDATA, (n == page) as _);
+                redraw(button);
+            }
+            let px = |v: i32| (v as f32 * self.scale).round() as i32;
+            let body = RECT {
+                left: px(208),
+                top: px(80),
+                right: px(759),
+                bottom: px(490),
+            };
+            RedrawWindow(
+                self.hw,
+                &body,
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+        let heading = GetDlgItem(self.hw, 12);
+        if text(heading) != tr(PAGES[page]) {
+            SetWindowTextW(heading, wide(tr(PAGES[page])).as_ptr());
         }
     }
     unsafe fn find(&mut self, next: bool) {
@@ -220,7 +270,7 @@ impl Options {
             let (p, c) = matches[pos];
             self.page(p);
             SetPropW(c, wide("rf.match").as_ptr(), 1usize as _);
-            InvalidateRect(c, null(), 1);
+            redraw(c);
             SetWindowTextW(
                 GetDlgItem(self.hw, 12),
                 wide(format!("{}  {}/{}", tr(PAGES[p]), pos + 1, matches.len())).as_ptr(),
@@ -380,7 +430,7 @@ impl App {
         let w = bounds.right - bounds.left;
         let h = bounds.bottom - bounds.top;
         let hw = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_COMPOSITED,
             wide(ECLASS).as_ptr(),
             wide(format!("{}   ·   {}", tools::name(), tr("选项"))).as_ptr(),
             style,
@@ -451,7 +501,11 @@ impl App {
             139,
             22,
         );
-        SendMessageW(search, 5377, 1, wide(tr("查找选项")).as_ptr() as _);
+        if o.custom {
+            ui::search_field(search);
+        } else {
+            SendMessageW(search, 5377, 1, wide(tr("查找选项")).as_ptr() as _);
+        }
         o.control(99, 11, "BUTTON", "查找", 0, 18, 21, 25, 26);
         for (n, label) in PAGES.iter().enumerate() {
             o.control(
@@ -466,8 +520,8 @@ impl App {
                 39,
             );
         }
-        o.control(99, 12, "STATIC", "", 0, 232, 17, 240, 31);
-        o.control(99, 13, "STATIC", "", 0, 232, 52, 507, 26);
+        o.control(99, 12, "STATIC", "", ui::CENTER_LABEL, 232, 15, 254, 35);
+        o.control(99, 13, "STATIC", "", ui::CENTER_LABEL, 232, 51, 507, 25);
         o.control(99, 14, "STATIC", "Ctrl + F   查找选项", 0, 24, 521, 167, 26);
         for (i, title) in ["跟随系统", "浅色", "深色"].iter().enumerate() {
             o.control(
@@ -923,8 +977,15 @@ impl App {
             return false;
         };
         let hw = o.hw;
-        for page in 0..PAGES.len() {
+        for page in (0..PAGES.len()).chain((0..PAGES.len()).rev()) {
             o.page(page);
+            o.page(page);
+            if o.controls
+                .iter()
+                .any(|(p, h, _)| (*p == page) != (IsWindowVisible(*h) != 0))
+            {
+                return false;
+            }
             if !o
                 .controls
                 .iter()

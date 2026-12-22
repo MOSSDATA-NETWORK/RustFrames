@@ -200,6 +200,11 @@ fn grid(h: HWND, l: &Layout) -> Grid {
 }
 #[derive(Default)]
 struct View {
+    frame_name: String,
+    drop_path: Option<PathBuf>,
+    accepts_files: bool,
+    pinned: bool,
+    decoration: Option<(i32, i32, i32, u8)>,
     transition: Option<appearance::Transition>,
     hw: HWND,
     index: usize,
@@ -283,7 +288,8 @@ impl App {
         }
     }
     fn changed(&mut self) {
-        self.page = 0;
+        // Keep the current page for menu edits. Rebuild already handles the
+        // case where a layout change removes that page.
         unsafe {
             self.update_drawing();
         }
@@ -520,10 +526,9 @@ impl App {
             MENU if w < self.s.layout.frames.len() => {
                 self.menu(w, if l < 0 { None } else { Some(l as usize) })
             }
-            WM_TIMER if w == 25 => {
-                KillTimer(self.hub, 25);
-                self.request();
-                post(self.hub, REBUILD, 0, 0);
+            WM_TIMER if matches!(w as u32, READY | DIRTY | REBUILD) => {
+                KillTimer(self.hub, w);
+                post(self.hub, w as u32, 0, 0);
             }
             WM_TIMER if w == 32 => self.drawing_tick(),
             WM_TIMER if w == 26 => {
@@ -661,7 +666,9 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize 
         let Ok(mut slot) = cell.try_borrow_mut() else {
             // A menu runs a nested message loop. Defer scan delivery until it closes.
             if matches!(m, READY | DIRTY | REBUILD) {
-                SetTimer(hwnd, 25, 250, None);
+                // Preserve the reason. A scan arriving during a popup must not
+                // become a layout change when the menu closes.
+                SetTimer(hwnd, m as usize, 120, None);
             }
             return None;
         };

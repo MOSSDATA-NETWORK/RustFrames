@@ -8,7 +8,7 @@ RustFrames is an independent Rust port and further development of [DesktopFrames
 
 ## 开始使用
 
-Windows 10 / 11 x64，0.3.0-rc.6。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
+Windows 10 / 11 x64，0.3.0-rc.7。从 [GitHub Actions](https://github.com/MOSSDATA-NETWORK/RustFrames/actions/workflows/windows.yml) 中选择一次成功的 main 构建，下载 Lite 或 Pro 的 Artifact，完整解压到有写权限的独立目录，双击对应 EXE。无需 .NET 或 WebView2。首次运行建议先看 [测试指南](TESTING.md)。
 
 首次使用进入「选项」。新配置不预建分区，也不更改桌面文件或图标。右键托盘图标选择「选项」、再次启动同一版本或按 Ctrl + Alt + O 都可打开选项。双击托盘图标可切换全部分区的显示状态，无分区时直接打开选项。右键分区可临时查看后方桌面，10 秒后恢复。升级前请先从托盘退出旧版本，保留同目录的 .data 文件夹。
 
@@ -44,6 +44,8 @@ Windows 10 / 11 x64，0.3.0-rc.6。从 [GitHub Actions](https://github.com/MOSSD
 - **真实文件操作**。映射菜单中临时允许拖入后，资源管理器会按 Windows 规则复制或移动文件，同盘拖放可能直接移动，按住 Ctrl 复制。此选项重启后关闭。映射项目的回收站操作需单独确认。若系统提示永久删除，务必核实目标。以上操作不受虚拟布局撤销保护。
 
 ### 外观与布局
+
+RC7 将复制、属性等命令归入「项目操作」，自动整理开关归入「智能整理」。设置中心按组展示选项，切页时批量更新控件。锁定、解锁或收起分区时复用已有窗口，避免其他分区重播入场动画。
 
 RC4 参考 [apple-design-skill](https://github.com/dickwu/apple-design-skill) 调整了设置、规则编辑、外观滑块和右键菜单。界面可跟随 Windows，或单独选择浅色、深色。切换时可预览，取消会撤销未应用的改动。桌面分区的五套主题仍可独立选择。使用 Ctrl+F 搜索设置，Tab 移动焦点。关闭系统动画后，开关直接切换状态。确认操作使用 Windows 系统对话框。
 

@@ -64,7 +64,7 @@ impl App {
         let px = |n: i32| (n as f32 * scale).round() as i32;
         let [x, y, w, hh] = ui::dialog_position(area, 850, 553, scale);
         let h = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_COMPOSITED,
             wide(ECLASS).as_ptr(),
             wide(format!("{NAME}   ·   桌面整理规则与预览")).as_ptr(),
             WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
