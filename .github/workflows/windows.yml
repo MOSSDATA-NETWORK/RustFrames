@@ -40,6 +40,10 @@ jobs:
           }
           Get-Content "package/$name.stress.json"
           Get-FileHash "package/$name.exe"
+      - name: Verify live edits and stale revision rejection
+        if: matrix.edition == 'Pro'
+        shell: pwsh
+        run: ./tests/verify-writes.ps1 -Executable ./package/RustFrames-Pro.exe
       - uses: actions/upload-artifact@v4
         with:
           name: RustFrames-${{ matrix.edition }}-x64

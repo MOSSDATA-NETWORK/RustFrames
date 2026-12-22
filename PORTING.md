@@ -12,6 +12,6 @@
 | AutoOrganizeManager、OrganizerRuleStore | src/classify.rs、src/organizer.rs、src/moves.rs | 规则、预览、导入条件、同盘移动与逐项撤销。导入不启用磁盘操作。冲突跳过，不覆盖同名目标。文件夹、游戏及办公识别为扩展 |
 | PortalFrameManager | src/desktop.rs、src/main.rs | 目录映射、导航、筛选、排序。详细列、回收站、真实路径的 Shell 拖入与拖出。已支持本地项目多选拖出，未覆盖虚拟 Shell 项目 |
 | NoteFrameManager、Plugins | src/markdown.rs、src/widgets.rs、src/pro.rs | Pro 支持便签、提醒与内置及声明式组件。移植计算器、图片、IPv4、队列与音频峰值，终端使用独立命令提示符。识别七个内置 PluginId，导入轮播目录、显示方式、重扫和间隔。原版 WPF 插件接口、终端脚本和全部插件私有设置尚未兼容 |
-| Profiles、Integration、Tools | src/pro.rs、src/import.rs、src/model.rs | Pro 工作空间、CLI 子集，双版本备份与部分导入。提供 JSON 查询、命名实例、日志和手动检查更新。尚未覆盖上游全部写命令与版本冲突检查，不自动安装更新 |
+| Profiles、Integration、Tools | src/pro.rs、src/import.rs、src/model.rs | Pro 工作空间、CLI 子集，双版本备份与部分导入。提供 JSON 查询、命名实例、日志和手动检查更新。Pro 已支持按实例版本检查 JSON 写入，包括便签、标签、项目引用、外观、工作空间及布局。尚未覆盖上游全部写命令和按对象的版本语义，不自动安装更新 |
 
 仅使用隔离场景测试图标显示切换及真实移动。对用户实际桌面仅进行只读核对。

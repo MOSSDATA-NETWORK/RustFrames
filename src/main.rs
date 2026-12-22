@@ -2,6 +2,8 @@
 mod catalog;
 mod commands;
 mod language;
+#[cfg(feature = "pro")]
+mod writes;
 use language::tr;
 mod portal;
 mod tools;
@@ -305,6 +307,9 @@ impl App {
                 .insert(self.pro.active.clone(), self.s.layout.clone());
         }
         self.save();
+        self.after_edit();
+    }
+    fn after_edit(&mut self) {
         self.watch();
         self.request();
         post(self.hub, REBUILD, 0, 0)
@@ -514,6 +519,10 @@ impl App {
         });
     }
     unsafe fn hub_event(&mut self, m: u32, w: usize, l: isize) -> Option<isize> {
+        #[cfg(feature = "pro")]
+        if m == WM_COPYDATA {
+            return Some(writes::receive(self, l));
+        }
         if matches!(m, WM_SETTINGCHANGE | WM_SYSCOLORCHANGE) {
             ui::system_changed();
             self.refresh_panels();

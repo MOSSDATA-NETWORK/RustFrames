@@ -1,28 +1,38 @@
 //! Read the last persisted profile. Live commands are handled by the Pro controller.
 use super::*;
 use serde_json::{json, Value};
+pub fn revision(s: &Settings) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    hash.write(&serde_json::to_vec(s).unwrap_or_default());
+    format!("{:016x}", hash.finish())
+}
 const COMMANDS: &[&str] = &[
     "status",
     "capabilities",
     "profile list",
     "profile get NAME",
     "settings get",
+    "settings schema",
     "frame list",
     "frame get ID",
     "frame verify",
     "frame auto-roll status ID",
     "frame appearance get ID",
+    "frame appearance schema",
     "note read ID",
     "note alarm list",
     "note alarm status ID",
     "tab list ID",
     "item list ID",
+    "item list ID TAB",
     "portal status ID",
     "portal list ID",
     "plugin list",
     "plugin get ID",
     "layout list",
     "layout preview NAME",
+    "layout get NAME",
     "layout monitors",
     "appearance list",
     "appearance status",
@@ -33,6 +43,10 @@ const COMMANDS: &[&str] = &[
 ];
 pub fn run(args: &[String]) -> Option<i32> {
     let cmd: Vec<_> = args.iter().skip(1).map(String::as_str).collect();
+    #[cfg(feature = "pro")]
+    if cmd.contains(&"--input") {
+        return Some(writes::send(&cmd));
+    }
     if cfg!(feature = "pro")
         && matches!(
             cmd.as_slice(),
@@ -114,15 +128,25 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
                 CoUninitialize();
             }
         }
-        list.into_iter()
-            .filter(|i| match f {
-                Some(f) => i.group == f.group()
-                    && f.portal.is_some() == i.portal
-                    && (!i.portal || i.path.parent() == f.portal.as_deref())
-                    && portal_accept(f, i)
-                    && options::included(s, i),
-                None => !i.portal,
+        let mut indices = (0..list.len())
+            .filter(|&id| {
+                let i = &list[id];
+                match f {
+                    Some(f) => {
+                        i.group == f.group()
+                            && f.portal.is_some() == i.portal
+                            && (!i.portal || i.path.parent() == f.portal.as_deref())
+                            && portal_accept(f, i)
+                            && options::included(s, i)
+                    }
+                    None => !i.portal,
+                }
             })
+            .collect::<Vec<_>>();
+        if let Some(f) = f.filter(|f| f.portal.is_some()) {
+            portal::sort(&mut indices, &list, f);
+        }
+        indices.into_iter().map(|id|&list[id])
             .map(|i| json!({"path":i.path,"name":i.title,"group":i.group,"score":i.score,"reason":i.reason,"destination":organizer::destination(s,&i)}))
             .collect::<Vec<_>>()
     };
@@ -150,13 +174,28 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
     };
     let response = match cmd {
         ["--version"] => json!(env!("CARGO_PKG_VERSION")),
-        ["--help"] | ["capabilities"] => json!({"queries":COMMANDS, "live":live}),
+        ["--help"] | ["capabilities"] => {
+            #[cfg(feature = "pro")]
+            let writes = writes::COMMANDS;
+            #[cfg(not(feature = "pro"))]
+            let writes: &[&str] = &[];
+            json!({"queries":COMMANDS, "live":live,"writes":writes})
+        }
         ["status"] => {
-            json!({"name":NAME, "version":env!("CARGO_PKG_VERSION"), "frames":l.frames.len(), "organize":s.organize})
+            json!({"name":NAME, "version":env!("CARGO_PKG_VERSION"), "frames":l.frames.len(), "organize":s.organize,"profile":tools::name(),"revision":revision(s)})
         }
         ["profile", "list"] => json!(s.profiles.keys().collect::<Vec<_>>()),
         ["profile", "get", name] => json!(s.profiles.get(*name).ok_or("无此工作空间")?),
         ["settings", "get"] => json!(s),
+        ["settings", "schema"] => json!({
+            "writable":cfg!(feature="pro"),"boolean":["SingleClickToLaunch","DisableFrameScrollbars","EnablePortalWatermark"],
+            "DefaultPortalView":["Details","Icons"],"AutoRollTime":[1,300],"AutoHideTime":[0,300],"FadeOutTime":[0,300],"FadeOutAlpha":[1,100]
+        }),
+        ["frame", "appearance", "schema"] => json!({
+            "writable":cfg!(feature="pro"),"boolean":["BoldTitleText"],"FrameBorderThickness":[0,5],"IconSpacing":[0,40],
+            "IconSize":["Default","Tiny","Small","Medium","Large","Huge"],"TitleTextSize":["Default","Small","Medium","Large"],
+            "colors":["CustomColor","FrameBorderColor","TitleTextColor","TextColor"]
+        }),
         ["frame", "list"] => {
             let list=l.frames.iter().enumerate().map(|(i,f)|json!({
                 "id":i+1, "title":f.title, "hidden":f.hidden, "locked":f.locked, "collapsed":f.collapsed
@@ -176,7 +215,9 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
             let f = frame(id)?;
             json!({"enabled":f.rolls(l),"override":f.auto_roll, "delay":s.roll_delay})
         }
-        ["note", "read", id] => json!({"text":frame(id)?.note.as_ref().ok_or("无此便签")?}),
+        ["note", "read", id] => {
+            json!({"text":frame(id)?.note.as_ref().ok_or("无此便签")?,"profile":tools::name(),"revision":revision(s)})
+        }
         ["note", "alarm", "list"] => {
             let list = l
                 .frames
@@ -196,6 +237,15 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
             let f = frame(id)?;
             json!({"path":f.portal.as_ref().ok_or("无此映射")?, "filter":f.portal_filter, "details":f.details})
         }
+        ["item", "list", id, tab] => {
+            let mut f = frame(id)?.clone();
+            f.active = tab
+                .parse()
+                .ok()
+                .filter(|n| *n <= f.tabs.len() && f.ordinary())
+                .ok_or("无此标签")?;
+            json!(items(Some(&f)))
+        }
         ["portal", "list", id] | ["item", "list", id] => {
             let f = frame(id)?;
             if cmd[0] == "portal" && f.portal.is_none() {
@@ -210,7 +260,7 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
             .filter_map(|f| f.widget.as_ref())
             .collect::<Vec<_>>()),
         ["layout", "list"] => json!(s.snapshots.keys().collect::<Vec<_>>()),
-        ["layout", "preview", name] => json!(s.snapshots.get(*name).ok_or("无此快照")?),
+        ["layout", "preview" | "get", name] => json!(s.snapshots.get(*name).ok_or("无此快照")?),
         ["layout", "monitors"] => json!(unsafe { shell::topology() }),
         ["appearance", "list"] => json!(THEMES),
         ["appearance", "status"] => {

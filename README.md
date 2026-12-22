@@ -119,6 +119,33 @@ path:\\SteamLibrary\\ => 游戏
 
 ## 命令行和并行实例
 
+### 命令行与版本冲突
+
+Pro 的 `capabilities` 在 `data.writes` 列出需要 JSON 输入的命令。先读 `status` 或 `note read ID`，把结果中的 `profile` 和 `revision` 原样放到输入对象里。使用 `--input 文件名` 或 `--input -` 传入 UTF-8 JSON，请求上限 64 KiB。版本按整个实例的已保存配置计算。发生冲突时先重新读取并核对目标，分区 ID 可能已变化。自动工作空间激活、拖动或编辑期间不接受这类请求。
+
+```powershell
+# 示例假设第二个分区是便签
+$read = .\RustFrames-Pro.exe note read 2 | ConvertFrom-Json
+if ($read.ok) {
+    @{profile=$read.data.profile; revision=$read.data.revision; text="`n新增记录"} |
+        ConvertTo-Json | Set-Content note.json -Encoding utf8NoBOM
+    .\RustFrames-Pro.exe note append 2 --input note.json
+}
+```
+
+| 命令族 | 除 profile 和 revision 外的输入 |
+|---|---|
+| note append / replace | text |
+| note alarm set / clear / snooze / postpone | set 使用 schedule，格式和界面一致。后两项使用 minutes |
+| frame create / rename / move / resize | title 与 type（Data 或 Note）、name、x 与 y、width 与 height |
+| settings set / frame appearance set | values 对象，字段见 settings schema 和 frame appearance schema |
+| tab add / rename / move / select / remove | name、index 与 name、index 与 to、index、index 与 detach=true。拆出会保留项目 |
+| item rename / reorder / remove | 当前分区内的 path，改名再传 name，排序再传从 0 开始的 to。移除只解除手动引用，规则仍可重新命中 |
+| item move | path、from、to，按分区编号重分配引用，文件不移动 |
+| portal view / filter / home / navigate | view 为 Details 或 Icons，filter 为扩展名，home 回到根目录，path 为根目录下的相对目录 |
+| layout save / apply | save 指定 name，覆盖需 overwrite=true。apply 在命令行传快照名 |
+| profile create / rename / switch | 名称作为命令行参数。重命名前先处理正在引用旧名称的自动切换规则 |
+
 两个版本均可使用 `--help` 和 `capabilities` 查看命令。JSON 查询使用已保存配置，项目列表及整理预览会重新扫描。输出可能包含路径、规则或便签，请妥善保存。分区 ID 从 1 开始，增删分区后请重新查询。Pro 实时控制命令需要运行中的对应实例，并关闭设置及编辑窗口。
 
 ```powershell

@@ -21,7 +21,7 @@ fn flag(v: &Value, k: &str) -> Option<bool> {
         },
     )
 }
-fn color(v: &Value) -> Option<u32> {
+pub(crate) fn color(v: &Value) -> Option<u32> {
     let s = v.as_str()?.trim().to_ascii_lowercase();
     if let Some(c) = s.strip_prefix('#') {
         return (c.len() == 6)
