@@ -163,13 +163,17 @@ impl App {
                 w = px(272);
                 h = Grid::height_for_rows(scale, l, 2);
             }
+            if f.ordinary() || f.portal.is_some() {
+                let grid = Grid::new(w, h, scale, l).for_frame(f, l);
+                h = h.max(grid.head + grid.row);
+            }
             if f.widget.as_deref() == Some("月历") {
                 h = px(276)
             }
             if t == 4 {
                 w = px(48)
             }
-            let folded = f.collapsed || l.auto_hide || t == 4;
+            let folded = f.collapsed || f.rolls(l);
             let row = if folded { px(40) } else { h };
             if f.pos.is_none() {
                 if t == 3
@@ -309,7 +313,13 @@ impl App {
             view.frame_name = caption;
             view.accepts_files = f.ordinary();
             view.decoration = Some(decor);
-            let show = !self.hidden && view.peek == 0 && (restack || IsWindowVisible(hwnd) == 0);
+            let show = !self.hidden
+                && self.idle_alpha != Some(0)
+                && view.peek == 0
+                && (restack || IsWindowVisible(hwnd) == 0);
+            if let Some(alpha) = self.idle_alpha.filter(|a| *a > 0) {
+                SetLayeredWindowAttributes(hwnd, 0, alpha.min(decor.3), LWA_ALPHA);
+            }
             self.views.push(view);
             if show {
                 if fresh && (!self.smoke || self.exercise) && motion_enabled(l) {
@@ -396,7 +406,7 @@ impl App {
         let h = v.hw;
         let l = &self.s.layout;
         let f = &l.frames[v.index];
-        let g = grid(h, l);
+        let g = grid(h, l).for_frame(f, l);
         if folded == v.folded {
             return;
         }
@@ -484,6 +494,7 @@ impl App {
                     &gr,
                     &items,
                     v.start,
+                    &v.selection.rows,
                     v.hover,
                     v.control,
                     &body,
@@ -556,7 +567,7 @@ impl App {
             return;
         }
         let p = local(v.hw);
-        let g = grid(v.hw, &self.s.layout);
+        let g = grid(v.hw, &self.s.layout).for_frame(f, &self.s.layout);
         let other = g
             .hit(p.x, p.y, v.start)
             .and_then(|n| v.indices.get(n))
@@ -601,7 +612,7 @@ impl App {
         let p = local(h);
         let hit = g.hit(p.x, p.y, v.start);
         let item = hit.and_then(|n| v.indices.get(n)).copied();
-        let auto = l.auto_hide || f.theme.unwrap_or(l.theme) == 4;
+        let auto = f.rolls(l);
         match m {
             WM_NCHITTEST => {
                 let x = lparam as i16 as i32;
@@ -738,6 +749,11 @@ impl App {
             }
             #[cfg(feature = "pro")]
             WM_LBUTTONDOWN
+                if f.widget
+                    .as_ref()
+                    .is_some_and(|key| self.s.disabled_plugins.contains(key)) => {}
+            #[cfg(feature = "pro")]
+            WM_LBUTTONDOWN
                 if f.widget.as_deref() == Some("终端") && p.y >= g.head && !self.smoke =>
             {
                 use std::os::windows::process::CommandExt;
@@ -777,16 +793,44 @@ impl App {
                 }
             }
             WM_LBUTTONDOWN => {
+                if f.portal.is_some() {
+                    let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT as i32) < 0;
+                    self.views[k]
+                        .selection
+                        .click(hit.filter(|_| item.is_some()), ctrl, shift);
+                    redraw(h);
+                    if ctrl || shift {
+                        return Some(0);
+                    }
+                }
                 if let Some(n) = item {
                     self.drag = Some((k, n, pointer()));
                     SetCapture(h);
                 }
             }
-            WM_LBUTTONUP => self.end_drag(),
+            WM_LBUTTONUP => {
+                if f.portal.is_some()
+                    && self.drag.is_some_and(|(src, _, pt)| {
+                        src == k && (pointer().x - pt.x).abs() + (pointer().y - pt.y).abs() < 6
+                    })
+                {
+                    self.views[k].selection = Default::default();
+                    self.views[k]
+                        .selection
+                        .click(hit.filter(|_| item.is_some()), false, false);
+                    redraw(h);
+                }
+                self.end_drag()
+            }
             WM_CAPTURECHANGED => self.drag = None,
             WM_LBUTTONDBLCLK => {
                 if let Some(n) = item {
-                    if !self.s.single_click {
+                    if !self.s.single_click
+                        && (f.portal.is_none()
+                            || (GetKeyState(VK_CONTROL as i32) >= 0
+                                && GetKeyState(VK_SHIFT as i32) >= 0))
+                    {
                         self.launch(n)
                     }
                 } else if f.note.is_some() {
@@ -809,7 +853,21 @@ impl App {
                         self.drag = None;
                         ReleaseCapture();
                         if let Some(i) = self.items.get(n) {
-                            EXPORT.with(|e| e.replace(Some(i.path.clone())));
+                            let paths = if i.portal && v.selection.rows.len() > 1 {
+                                v.selection
+                                    .rows
+                                    .iter()
+                                    .filter_map(|row| v.indices.get(*row))
+                                    .filter_map(|&id| self.items.get(id))
+                                    .filter(|it| {
+                                        it.portal && it.path.parent() == f.portal.as_deref()
+                                    })
+                                    .map(|it| it.path.clone())
+                                    .collect()
+                            } else {
+                                vec![i.path.clone()]
+                            };
+                            EXPORT.with(|e| e.replace(Some(paths)));
                         }
                         return Some(0);
                     }
@@ -835,12 +893,14 @@ impl App {
                 self.views[k].control = None;
                 redraw(h);
                 if auto {
-                    SetTimer(h, 1, self.s.roll_delay.clamp(150, 5000), None);
+                    SetTimer(h, 1, self.s.roll_delay.clamp(150, 300000), None);
                 }
             }
             WM_TIMER if w == 2 => return self.animate(k),
             WM_TIMER if w == 1 => {
-                if WindowFromPoint(pointer()) != h && self.drag.is_none() {
+                if !auto {
+                    KillTimer(h, 1);
+                } else if WindowFromPoint(pointer()) != h && self.drag.is_none() {
                     KillTimer(h, 1);
                     self.fold(k, true)
                 }
@@ -894,6 +954,13 @@ impl App {
     fn next(&mut self, index: usize) {
         let f = &mut self.s.layout.frames[index];
         f.active = (f.active + 1) % (f.tabs.len() + 1);
+        let caption = format!("{} · {}", NAME, f.label());
+        if let Some(v) = self.views.iter_mut().find(|v| v.index == index) {
+            unsafe {
+                SetWindowTextW(v.hw, wide(&caption).as_ptr());
+            }
+            v.frame_name = caption;
+        }
         self.save();
         self.filter()
     }

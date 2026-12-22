@@ -61,10 +61,24 @@ impl App {
             }
             2 => {
                 self.s.layout.frames[0].tabs.push("分组 B".into());
-                self.s.layout.frames[0].active = 1;
+                self.s.layout.frames[0].tabs.push("分组 C".into());
+                self.command(6001, 0, None, &[]);
+                self.command(441, 0, None, &[]);
+                self.command(401, 0, None, &[]);
+                self.command(410, 0, None, &[]);
+                self.command(426, 0, None, &[]);
+                self.command(418, 0, None, &[]);
+                let f = &self.s.layout.frames[0];
+                let edited = f.active == 2
+                    && f.group() == "分组 B"
+                    && f.rolls(&self.s.layout)
+                    && f.style.bold
+                    && f.style.icon == Some(64)
+                    && f.style.border == Some(2);
+                self.command(400, 0, None, &[]);
                 self.filter();
                 let ok = self.views[0].indices.is_empty();
-                self.s.layout.frames[0].active = 0;
+                self.command(6000, 0, None, &[]);
                 self.filter();
                 self.frame_event(0, WM_NCLBUTTONDBLCLK, 0, 0);
                 let folded = self.views[0].folded;
@@ -84,7 +98,17 @@ impl App {
                             && alpha != 0
                     });
                 self.command(8, 0, None, &[]);
-                folded && ok && stable
+                self.set_idle(Some(61));
+                let dimmed = self.views.iter().all(|v| {
+                    let mut alpha = 0;
+                    GetLayeredWindowAttributes(v.hw, null_mut(), &mut alpha, null_mut()) != 0
+                        && alpha == 61
+                });
+                self.set_idle(Some(0));
+                let hidden = self.views.iter().all(|v| IsWindowVisible(v.hw) == 0);
+                self.set_idle(None);
+                let restored = self.views.iter().all(|v| IsWindowVisible(v.hw) != 0);
+                edited && folded && ok && stable && dimmed && hidden && restored
             }
             3 => {
                 let ok = self.views.iter().all(|v| v.transition.is_none());

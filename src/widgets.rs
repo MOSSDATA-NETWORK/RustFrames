@@ -101,11 +101,14 @@ fn calendar(y: u16, m: u16, d: u16, day: u16) -> String {
 pub struct Widgets {
     pub entries: BTreeMap<String, Plugin>,
     values: BTreeMap<usize, (u64, String)>,
-    keys: BTreeMap<usize, (String, String)>,
+    keys: BTreeMap<usize, (String, String, u64, bool)>,
+    pictures: BTreeMap<usize, Vec<PathBuf>>,
 }
 impl Widgets {
     pub fn reload(&mut self) {
         self.entries = plugins(&home().join("plugins"));
+        self.pictures.clear();
+        self.keys.clear();
         self.values.clear()
     }
     pub fn value(&self, i: usize) -> String {
@@ -116,6 +119,10 @@ impl Widgets {
     }
     pub fn refresh(&mut self, s: &Settings, items: &[Item], meter: &str) -> Vec<usize> {
         let mut changed = vec![];
+        let valid = |i: &usize| s.layout.frames.get(*i).is_some_and(|f| f.widget.is_some());
+        self.keys.retain(|i, _| valid(i));
+        self.pictures.retain(|i, _| valid(i));
+        self.values.retain(|i, _| valid(i));
         let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
         unsafe { GetLocalTime(&mut t) };
         let dt = format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
@@ -127,17 +134,26 @@ impl Widgets {
                 .get(key)
                 .filter(|_| !s.disabled_plugins.contains(key))
             else {
+                self.pictures.remove(&j);
+                self.keys.remove(&j);
                 if self
                     .values
-                    .insert(j, (0, "组件已停用或缺失".into()))
-                    .is_none()
+                    .get(&j)
+                    .is_none_or(|v| v.1 != "组件已停用或缺失")
                 {
+                    self.values.insert(j, (0, "组件已停用或缺失".into()));
                     changed.push(j)
                 }
                 continue;
             };
-            let signature = (key.clone(), f.widget_input.clone());
+            let signature = (
+                key.clone(),
+                f.widget_input.clone(),
+                f.interval(),
+                f.slide_rescan.unwrap_or(true),
+            );
             if self.keys.get(&j) != Some(&signature) {
+                self.pictures.remove(&j);
                 self.keys.insert(j, signature);
                 self.values.remove(&j);
             }
@@ -183,6 +199,7 @@ impl Widgets {
                     "{folders}",
                     &items.iter().filter(|i| i.dir).count().to_string(),
                 );
+            let mut refresh = p.every_seconds.clamp(1, 86400);
             match key.as_str() {
                 "计算器" => {
                     if let Some(x) = builtin::calc(&f.widget_input) {
@@ -193,18 +210,26 @@ impl Widgets {
                 "音频电平" => text = builtin::level(),
                 "系统队列" => text = meter.lines().last().unwrap_or("正在采样…").into(),
                 "图片轮播" if !f.widget_input.is_empty() => {
-                    let list = builtin::pictures(Path::new(&f.widget_input));
+                    let interval = f.interval();
+                    refresh = interval - now() % interval;
+                    if f.slide_rescan.unwrap_or(true) {
+                        self.pictures.remove(&j);
+                    }
+                    let list = self
+                        .pictures
+                        .entry(j)
+                        .or_insert_with(|| builtin::pictures(Path::new(&f.widget_input)));
                     text = if list.is_empty() {
                         "没有可显示的本地图片".into()
                     } else {
-                        list[(now() / 10) as usize % list.len()]
+                        list[(now() / interval) as usize % list.len()]
                             .to_string_lossy()
                             .into_owned()
                     }
                 }
                 _ => {}
             }
-            record.0 = now() + p.every_seconds.clamp(1, 86400);
+            record.0 = now() + refresh;
             if record.1 != text {
                 record.1 = text;
                 changed.push(j)
@@ -220,13 +245,29 @@ impl App {
         for (n, (key, p)) in self.pro.widgets.entries.iter().enumerate() {
             let enabled = !self.s.disabled_plugins.contains(key);
             if !p.template.is_empty() && enabled {
-                actions::add(add, 5000 + n, &p.title, false)
+                actions::add(
+                    add,
+                    5000 + n,
+                    if key.ends_with(".json") {
+                        &p.title
+                    } else {
+                        tr(&p.title)
+                    },
+                    false,
+                )
             }
-            if key.ends_with(".json") {
-                actions::add(plugins, 5100 + n, &p.title, enabled)
-            }
+            actions::add(
+                plugins,
+                5100 + n,
+                if key.ends_with(".json") {
+                    &p.title
+                } else {
+                    tr(&p.title)
+                },
+                enabled,
+            )
         }
-        actions::add(plugins, 5200, "重新加载插件", false);
+        actions::add(plugins, 5200, tr("重新加载插件"), false);
     }
     pub fn widget_action(&mut self, id: usize) {
         if id == 5200 {
@@ -259,6 +300,26 @@ impl App {
         }
         self.changed()
     }
+}
+#[test]
+fn disable_and_restore() {
+    let mut s = Settings::default();
+    let mut f = Frame::new("算式");
+    f.widget = Some("计算器".into());
+    f.widget_input = "3*7".into();
+    s.layout.frames.push(f);
+    let mut w = Widgets {
+        entries: plugins(&PathBuf::new()),
+        ..Default::default()
+    };
+    w.refresh(&s, &[], "");
+    assert!(w.value(0).contains("21"));
+    s.disabled_plugins.push("计算器".into());
+    assert_eq!(w.refresh(&s, &[], ""), [0]);
+    assert!(w.value(0).contains("停用"));
+    s.disabled_plugins.clear();
+    assert_eq!(w.refresh(&s, &[], ""), [0]);
+    assert!(w.value(0).contains("21"));
 }
 #[test]
 fn calendars() {

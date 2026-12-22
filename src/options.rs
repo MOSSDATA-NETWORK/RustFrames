@@ -611,19 +611,44 @@ impl App {
         o.row(3, 7, 356, "导出当前主题", None);
         o.row(4, 0, 210, "单击打开项目", Some(s.single_click));
         o.row(4, 1, 211, "鼠标离开后自动折叠", Some(l.auto_hide));
-        o.row(4, 2, 0, "自动折叠延迟（150 至 5000 毫秒）", None);
-        o.control(
+        for (i, (id, label, value)) in [
+            (212, "折叠延迟（150–300000 毫秒）", s.roll_delay),
+            (230, "空闲后淡化（0–300 秒，0 关闭）", s.fade_after),
+            (231, "淡化后不透明度（1–100%）", s.fade_percent),
+            (232, "空闲后隐藏分区（0–300 秒，0 关闭）", s.hide_after),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 178 + 44 * i as i32;
+            o.control(4, 0, "STATIC", label, ui::CENTER_LABEL, 234, y, 380, 34);
+            o.control(
+                4,
+                id,
+                "EDIT",
+                &value.to_string(),
+                WS_BORDER | ES_NUMBER as u32,
+                622,
+                y,
+                110,
+                32,
+            );
+        }
+        o.row(4, 6, 233, "隐藏分区滚动条", Some(l.hide_scrollbars));
+        o.row(
             4,
-            212,
-            "EDIT",
-            &s.roll_delay.to_string(),
-            WS_BORDER | ES_NUMBER as u32,
-            224,
-            218,
-            150,
-            30,
+            7,
+            234,
+            "新建映射默认使用详细列表",
+            Some(s.portal_details),
         );
-        o.row(4, 4, 0, "按住 Ctrl 滚动鼠标滚轮可切换分区页。", None);
+        o.row(
+            4,
+            8,
+            235,
+            "映射分区显示文件夹水印",
+            Some(l.portal_watermark),
+        );
         o.row(5, 0, 39, "桌面整理规则与分类预览…", None);
         o.row(5, 1, 32, "设置各分类的实际移动目录…", None);
         o.row(5, 2, 311, "撤销上一次实际移动…", None);
@@ -740,14 +765,14 @@ impl App {
             .parse::<u32>()
             .map_err(|_| ())
             .and_then(|n| {
-                if (150..=5000).contains(&n) {
+                if (150..=300000).contains(&n) {
                     Ok(n)
                 } else {
                     Err(())
                 }
             })
         else {
-            message("折叠延迟应为 150 至 5000 毫秒。");
+            message("折叠延迟应为 150 至 300000 毫秒。");
             return false;
         };
         let mut next = self.s.clone();
@@ -756,6 +781,19 @@ impl App {
             next.interface_mode = n as u8;
         }
         next.roll_delay = delay;
+        let number = |id| text(GetDlgItem(o.hw, id)).trim().parse::<u32>().ok();
+        let (Some(fade @ 0..=300), Some(percent @ 1..=100), Some(hide @ 0..=300)) =
+            (number(230), number(231), number(232))
+        else {
+            message("空闲延迟应为 0 至 300 秒，不透明度应为 1 至 100%。");
+            return false;
+        };
+        next.fade_after = fade;
+        next.fade_percent = percent;
+        next.hide_after = hide;
+        next.layout.hide_scrollbars = o.check(233);
+        next.portal_details = o.check(234);
+        next.layout.portal_watermark = o.check(235);
         next.english = o.check(219);
         next.diagnostics = o.check(218);
         next.watch = o.check(201);
@@ -903,6 +941,8 @@ impl App {
                             self.checkpoint();
                             self.s.layout.extra.retain(|p| !missing.contains(p));
                             self.s.layout.manual.retain(|p, _| !missing.contains(p));
+                            self.s.layout.aliases.retain(|p, _| !missing.contains(p));
+                            self.s.layout.order.retain(|p| !missing.contains(p));
                             self.changed()
                         }
                     }
@@ -1015,11 +1055,20 @@ impl App {
             return false;
         }
         self.show_options();
-        self.options.as_ref().unwrap().mark(210, true);
+        let o = self.options.as_ref().unwrap();
+        o.mark(210, true);
+        o.mark(233, true);
+        o.mark(234, true);
+        o.mark(235, true);
+        SetWindowTextW(GetDlgItem(o.hw, 230), wide("25").as_ptr());
         self.options_event(WM_COMMAND, 1201);
         self.options_event(WM_COMMAND, 1000);
         self.options_event(WM_COMMAND, 3);
         if !self.s.single_click
+            || !self.s.layout.hide_scrollbars
+            || !self.s.portal_details
+            || !self.s.layout.portal_watermark
+            || self.s.fade_after != 25
             || self.options.is_none()
             || self.s.layout.theme != 0
             || self.s.interface_mode != 1

@@ -21,6 +21,7 @@ pub struct Frame {
     pub caption: Option<String>,
     pub title: String,
     pub tabs: Vec<String>,
+    pub tab_labels: BTreeMap<String, String>,
     pub active: usize,
     pub pos: Option<[i32; 4]>,
     pub portal: Option<PathBuf>,
@@ -34,6 +35,8 @@ pub struct Frame {
     pub descending: bool,
     pub dock: u8,
     pub center_title: bool,
+    pub auto_roll: Option<bool>,
+    pub style: FrameStyle,
     pub hide_count: bool,
     pub theme: Option<usize>,
     pub collapsed: bool,
@@ -47,8 +50,35 @@ pub struct Frame {
     pub widget: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub widget_input: String,
+    pub slide_interval: Option<u64>,
+    pub slide_fit: u8,
+    pub slide_rescan: Option<bool>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameStyle {
+    pub bold: bool,
+    pub title_size: Option<i32>,
+    pub title_color: Option<u32>,
+    pub text_color: Option<u32>,
+    pub border_color: Option<u32>,
+    pub border: Option<u8>,
+    pub icon: Option<i32>,
+    pub spacing: Option<i32>,
 }
 impl Frame {
+    pub fn interval(&self) -> u64 {
+        self.slide_interval.unwrap_or(10).clamp(1, 86400)
+    }
+    pub fn rolls(&self, l: &Layout) -> bool {
+        self.theme.unwrap_or(l.theme) == 4 || self.auto_roll.unwrap_or(l.auto_hide)
+    }
+    pub fn metrics(&self, l: &Layout) -> (i32, i32) {
+        (
+            self.style.icon.unwrap_or(l.icon).clamp(20, 96),
+            self.style.spacing.unwrap_or(l.gap).clamp(0, 40),
+        )
+    }
     pub fn new(title: &str) -> Self {
         Self {
             title: title.into(),
@@ -66,8 +96,14 @@ impl Frame {
         if self.active == 0 {
             self.caption.as_deref().unwrap_or(&self.title)
         } else {
-            self.group()
+            self.tab_name(self.group())
         }
+    }
+    pub fn tab_name<'a>(&'a self, group: &'a str) -> &'a str {
+        self.tab_labels
+            .get(group)
+            .map(String::as_str)
+            .unwrap_or(group)
     }
     pub fn group(&self) -> &str {
         self.tabs
@@ -97,9 +133,12 @@ pub struct Layout {
     pub snap: bool,
     pub pin_desktop: bool,
     pub captions: bool,
+    pub hide_scrollbars: bool,
+    pub portal_watermark: bool,
     pub tile: bool,
     pub wallpaper: bool,
     pub manual: BTreeMap<PathBuf, String>,
+    pub aliases: BTreeMap<PathBuf, String>,
     pub order: Vec<PathBuf>,
     pub remembered: BTreeMap<String, String>,
     pub extra: Vec<PathBuf>,
@@ -123,9 +162,12 @@ impl Default for Layout {
             snap: true,
             pin_desktop: true,
             captions: true,
+            hide_scrollbars: false,
+            portal_watermark: false,
             tile: false,
             wallpaper: false,
             manual: Default::default(),
+            aliases: Default::default(),
             order: vec![],
             remembered: Default::default(),
             extra: vec![],
@@ -183,6 +225,10 @@ pub struct Settings {
     pub bindings: [String; 3],
     pub snapshots: BTreeMap<String, (Layout, bool)>,
     pub roll_delay: u32,
+    pub portal_details: bool,
+    pub fade_after: u32,
+    pub fade_percent: u32,
+    pub hide_after: u32,
     pub layout: Layout,
     pub watch: bool,
     pub auto_move: bool,
@@ -200,6 +246,29 @@ pub struct Settings {
     pub programs: bool,
     pub startup_theme: Option<Layout>,
     pub ignored: Vec<String>,
+}
+impl Settings {
+    pub fn idle_opacity(&self, seconds: u32, solid: bool) -> Option<u8> {
+        if self.hide_after != 0 && seconds >= self.hide_after {
+            Some(0)
+        } else if !solid && self.fade_after != 0 && seconds >= self.fade_after {
+            Some(((self.fade_percent.clamp(1, 100) * 255 + 50) / 100) as u8)
+        } else {
+            None
+        }
+    }
+}
+#[test]
+fn idle_boundaries() {
+    let mut s = Settings::default();
+    assert_eq!(s.idle_opacity(999, false), None);
+    s.fade_after = 10;
+    s.hide_after = 20;
+    assert_eq!(s.idle_opacity(9, false), None);
+    assert_eq!(s.idle_opacity(10, false), Some(102));
+    assert_eq!(s.idle_opacity(11, true), None);
+    assert_eq!(s.idle_opacity(20, true), Some(0));
+    assert_eq!(s.idle_opacity(0, false), None);
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -220,6 +289,10 @@ impl Default for Settings {
             ],
             snapshots: Default::default(),
             roll_delay: 750,
+            portal_details: false,
+            fade_after: 0,
+            fade_percent: 40,
+            hide_after: 0,
             watch: true,
             auto_move: false,
             move_to: Default::default(),

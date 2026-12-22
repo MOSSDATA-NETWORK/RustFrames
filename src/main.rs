@@ -5,7 +5,7 @@ mod language;
 use language::tr;
 mod portal;
 mod tools;
-thread_local! {static EXPORT:RefCell<Option<PathBuf>>=const{RefCell::new(None)};}
+thread_local! {static EXPORT:RefCell<Option<Vec<PathBuf>>>=const{RefCell::new(None)};}
 mod classify;
 mod exercise;
 mod import;
@@ -210,6 +210,7 @@ struct View {
     index: usize,
     canvas: Option<Canvas>,
     start: usize,
+    selection: portal::Selection,
     hover: Option<usize>,
     control: Option<i32>,
     folded: bool,
@@ -252,6 +253,7 @@ struct App {
     pending_moves: Vec<moves::Candidate>,
     query: String,
     hidden: bool,
+    idle_alpha: Option<u8>,
     accent: u32,
     taskbar: u32,
     smoke: bool,
@@ -288,6 +290,9 @@ impl App {
         }
     }
     fn changed(&mut self) {
+        unsafe {
+            self.configure_idle();
+        }
         // Keep the current page for menu edits. Rebuild already handles the
         // case where a layout change removes that page.
         unsafe {
@@ -358,6 +363,7 @@ impl App {
             let Some(f) = self.s.layout.frames.get(v.index) else {
                 continue;
             };
+            v.selection = Default::default();
             v.indices = self
                 .items
                 .iter()
@@ -401,8 +407,58 @@ impl App {
             Shell_NotifyIconW(action, &data);
         }
     }
+    unsafe fn configure_idle(&mut self) {
+        self.set_idle(None);
+        KillTimer(self.hub, 34);
+        if !self.smoke && (self.s.hide_after != 0 || self.s.fade_after != 0) {
+            SetTimer(self.hub, 34, 1000, None);
+        }
+    }
+    unsafe fn set_idle(&mut self, alpha: Option<u8>) {
+        let previous = self.idle_alpha;
+        if previous == alpha {
+            return;
+        }
+        self.idle_alpha = alpha;
+        for v in &self.views {
+            if alpha == Some(0) {
+                ShowWindow(v.hw, SW_HIDE);
+                continue;
+            }
+            if let Some((_, _, _, base)) = v.decoration {
+                SetLayeredWindowAttributes(v.hw, 0, base.min(alpha.unwrap_or(255)), LWA_ALPHA);
+            }
+            if previous == Some(0) && !self.hidden && v.peek == 0 {
+                ShowWindow(v.hw, SW_SHOWNOACTIVATE);
+                redraw(v.hw);
+            }
+        }
+    }
+    unsafe fn idle_tick(&mut self) {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as _,
+            dwTime: 0,
+        };
+        if self.hidden
+            || self.editor.is_some()
+            || self.options.is_some()
+            || self.drag.is_some()
+            || self.views.iter().any(|v| v.transition.is_some())
+            || GetLastInputInfo(&mut info) == 0
+        {
+            self.set_idle(None);
+            return;
+        }
+        let secs = windows_sys::Win32::System::SystemInformation::GetTickCount()
+            .wrapping_sub(info.dwTime)
+            / 1000;
+        self.set_idle(self.s.idle_opacity(secs, self.g.prefs.solid));
+    }
     fn toggle(&mut self) {
         self.hidden = !self.hidden;
+        unsafe {
+            self.set_idle(None);
+        }
         self.sync_icons();
         for v in &mut self.views {
             v.peek = 0;
@@ -494,7 +550,7 @@ impl App {
             REFRESH => self.request(),
             REBUILD => self.rebuild(),
             DESKTOP_ACTIVE => {
-                if self.s.layout.pin_desktop && !self.hidden {
+                if self.s.layout.pin_desktop && !self.hidden && self.idle_alpha != Some(0) {
                     let mut name = [0; 64];
                     GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 64);
                     if matches!(decode(&name).as_str(), "Progman" | "WorkerW") {
@@ -530,6 +586,7 @@ impl App {
                 KillTimer(self.hub, w);
                 post(self.hub, w as u32, 0, 0);
             }
+            WM_TIMER if w == 34 => self.idle_tick(),
             WM_TIMER if w == 32 => self.drawing_tick(),
             WM_TIMER if w == 26 => {
                 KillTimer(self.hub, 26);
@@ -607,7 +664,7 @@ impl App {
                         continue;
                     }
                     v.peek -= 1;
-                    if v.peek == 0 && !self.hidden {
+                    if v.peek == 0 && !self.hidden && self.idle_alpha != Some(0) {
                         ShowWindow(v.hw, SW_SHOWNOACTIVATE);
                         SetWindowPos(
                             v.hw,
@@ -908,6 +965,7 @@ unsafe fn start() -> Result<i32, String> {
         drawing: Default::default(),
         drag: None,
         hidden: false,
+        idle_alpha: None,
         taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         accent: 0,
         smoke,
@@ -928,6 +986,7 @@ unsafe fn start() -> Result<i32, String> {
         a.request();
         a.register_keys();
         a.update_drawing();
+        a.configure_idle();
         #[cfg(feature = "pro")]
         {
             a.pro.widgets.reload();

@@ -77,7 +77,7 @@ pub struct Canvas {
     t: ID2D1HwndRenderTarget,
     b: ID2D1SolidColorBrush,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
-    fonts: HashMap<(i32, bool, bool), IDWriteTextFormat>,
+    fonts: HashMap<(i32, bool, bool, bool), IDWriteTextFormat>,
 }
 fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -132,6 +132,13 @@ pub fn frame_radius(l: &Layout, t: usize) -> i32 {
 }
 impl Grid {
     pub fn for_frame(mut self, f: &Frame, l: &Layout) -> Self {
+        if f.style.icon.is_some() || f.style.spacing.is_some() {
+            let (icon, gap) = f.metrics(l);
+            self.row = self.px(icon + gap + if l.captions { l.font + 14 } else { 6 });
+            self.cols = (self.w / self.px((icon + 2 * gap).max(82))).max(1) as usize;
+            self.cell = (self.w / self.cols as i32).max(1);
+            self.rows = ((self.h - self.head) / self.row).max(1) as usize;
+        }
         if f.portal.is_some() && f.details {
             self.cols = 1;
             self.cell = self.w.max(1);
@@ -218,13 +225,27 @@ impl Canvas {
         center: bool,
         c: u32,
     ) -> Result<()> {
+        self.styled_text(g, text, r, size, center, c, false)
+    }
+    unsafe fn styled_text(
+        &mut self,
+        g: &Graphics,
+        text: &str,
+        r: D2D_RECT_F,
+        size: i32,
+        center: bool,
+        c: u32,
+        bold: bool,
+    ) -> Result<()> {
         if let std::collections::hash_map::Entry::Vacant(e) =
-            self.fonts.entry((size, center, text.contains('\n')))
+            self.fonts.entry((size, center, text.contains('\n'), bold))
         {
             let f = g.dw.CreateTextFormat(
                 w!("Microsoft YaHei UI"),
                 None,
-                if center {
+                if bold {
+                    DWRITE_FONT_WEIGHT_BOLD
+                } else if center {
                     DWRITE_FONT_WEIGHT_NORMAL
                 } else {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -258,7 +279,7 @@ impl Canvas {
         self.b.SetColor(&color(c, 1.));
         self.t.DrawText(
             &text.encode_utf16().collect::<Vec<_>>(),
-            &self.fonts[&(size, center, text.contains('\n'))],
+            &self.fonts[&(size, center, text.contains('\n'), bold)],
             &r,
             &self.b,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -347,6 +368,7 @@ impl Canvas {
         grid: &Grid,
         items: &[&Item],
         start: usize,
+        selected: &std::collections::BTreeSet<usize>,
         hover: Option<usize>,
         control: Option<i32>,
         body: &str,
@@ -379,6 +401,14 @@ impl Canvas {
             fg = ink;
             hi = ink;
         }
+        let (icon, gap) = f.metrics(l);
+        let custom = |c: Option<u32>| {
+            if g.prefs.contrast.is_some() {
+                fg
+            } else {
+                c.unwrap_or(fg)
+            }
+        };
         let current = self.t.GetPixelSize();
         if current.width != w as u32 || current.height != h as u32 {
             self.t.Resize(&D2D_SIZE_U {
@@ -429,16 +459,28 @@ impl Canvas {
                     _ => 0.16,
                 },
             ));
-            self.t.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rect(1, 1, w - 2, h - 2),
-                    radiusX: (radius - 1).max(0) as _,
-                    radiusY: (radius - 1).max(0) as _,
-                },
-                &self.b,
-                1.,
-                None,
-            );
+            let stroke = if g.prefs.contrast.is_some() {
+                self.b.SetColor(&color(fg, 1.));
+                1
+            } else {
+                if let Some(c) = f.style.border_color {
+                    self.b.SetColor(&color(c, 1.));
+                }
+                f.style.border.map_or(1, |v| px(v.min(5) as i32))
+            };
+            if stroke > 0 {
+                let inset = (stroke + 1) / 2;
+                self.t.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect(inset, inset, w - inset * 2, h - inset * 2),
+                        radiusX: (radius - 1).max(0) as _,
+                        radiusY: (radius - 1).max(0) as _,
+                    },
+                    &self.b,
+                    stroke as _,
+                    None,
+                );
+            }
             if !folded && t != 3 && t != 4 {
                 self.pill(rect(px(14), b - 1, w - px(28), 1), 0, fg, 0.11);
             }
@@ -485,13 +527,14 @@ impl Canvas {
                 }
             }
             if title_width > 0 {
-                self.text(
+                self.styled_text(
                     g,
                     label,
                     rect(px(46), 0, title_width, b),
-                    px(15),
+                    px(f.style.title_size.unwrap_or(15).clamp(11, 22)),
                     f.center_title,
-                    fg,
+                    custom(f.style.title_color),
+                    f.style.bold,
                 )?;
             }
             for k in 1..=3 {
@@ -620,14 +663,32 @@ impl Canvas {
                 }
                 if let Some((_, img)) = &self.slide {
                     let size = img.GetSize();
-                    let scale = (w as f32 / size.width).min((h - b) as f32 / size.height);
-                    let (iw, ih) = ((size.width * scale) as i32, (size.height * scale) as i32);
+                    let (sx, sy) = (w as f32 / size.width, (h - b) as f32 / size.height);
+                    let scale = sx.min(sy);
+                    let (iw, ih) = if matches!(f.slide_fit, 1 | 2) {
+                        (w, h - b)
+                    } else {
+                        (
+                            (size.width * scale).round() as i32,
+                            (size.height * scale).round() as i32,
+                        )
+                    };
+                    let crop = (f.slide_fit == 1).then(|| {
+                        let width = w as f32 / sx.max(sy);
+                        let height = (h - b) as f32 / sx.max(sy);
+                        D2D_RECT_F {
+                            left: (size.width - width) / 2.,
+                            right: (size.width + width) / 2.,
+                            top: (size.height - height) / 2.,
+                            bottom: (size.height + height) / 2.,
+                        }
+                    });
                     self.t.DrawBitmap(
                         img,
                         Some(&rect((w - iw) / 2, b + (h - b - ih) / 2, iw, ih)),
                         1.,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
+                        crop.as_ref().map(|c| c as *const _),
                     );
                 } else {
                     self.text(g, "无法加载图片", rect(0, b, w, h - b), px(14), true, fg)?
@@ -644,6 +705,28 @@ impl Canvas {
                     fg,
                 )?;
                 return Ok(());
+            }
+            if f.portal.is_some() && l.portal_watermark && g.prefs.contrast.is_none() {
+                let side = px(74).min(h - b - px(10)).min(w / 3);
+                if side > px(24) {
+                    self.pill(
+                        rect(w - side - px(12), h - side - px(8), side / 2, side / 4),
+                        px(5),
+                        fg,
+                        0.055,
+                    );
+                    self.pill(
+                        rect(
+                            w - side - px(12),
+                            h - side * 3 / 4 - px(10),
+                            side,
+                            side * 3 / 4,
+                        ),
+                        px(7),
+                        fg,
+                        0.055,
+                    );
+                }
             }
             if items.is_empty() {
                 self.text(
@@ -670,8 +753,17 @@ impl Canvas {
                     let font = px(l.font);
                     let size = if w >= px(230) { px(85) } else { 0 };
                     let date = if w >= px(435) { px(151) } else { 0 };
-                    if hover == Some(n + start) {
-                        self.pill(rect(px(4), y, w - px(8), grid.row), px(7), hi, 0.17)
+                    if hover == Some(n + start) || selected.contains(&(n + start)) {
+                        self.pill(
+                            rect(px(4), y, w - px(8), grid.row),
+                            px(7),
+                            hi,
+                            if selected.contains(&(n + start)) {
+                                0.32
+                            } else {
+                                0.17
+                            },
+                        )
                     }
                     let name = it.path.file_name().unwrap_or_default().to_string_lossy();
                     self.text(
@@ -704,12 +796,14 @@ impl Canvas {
                     }
                     continue;
                 }
-                if hover == Some(n + start) || t == 3 || l.tile {
+                if selected.contains(&(n + start)) || hover == Some(n + start) || t == 3 || l.tile {
                     self.pill(
                         rect(x + px(4), y + px(3), grid.cell - px(8), grid.row - px(6)),
                         px(13),
                         hi,
-                        if hover == Some(n + start) {
+                        if selected.contains(&(n + start)) {
+                            0.32
+                        } else if hover == Some(n + start) {
                             0.17
                         } else {
                             0.075
@@ -717,11 +811,11 @@ impl Canvas {
                     )
                 }
                 if !self.icons.contains_key(&it.path) {
-                    if let Some(img) = icon(g, &self.t, &it.path) {
+                    if let Some(img) = self::icon(g, &self.t, &it.path) {
                         self.icons.insert(it.path.clone(), img);
                     }
                 }
-                let d = px(l.icon
+                let d = px(icon
                     + if hover == Some(n + start) && crate::desktop::motion_enabled(l) {
                         2
                     } else {
@@ -729,7 +823,7 @@ impl Canvas {
                     });
                 let r = rect(
                     x + (grid.cell - d) / 2,
-                    y + px(l.gap / 2 + 3) - (d - px(l.icon)) / 2,
+                    y + px(gap / 2 + 3) - (d - px(icon)) / 2,
                     d,
                     d,
                 );
@@ -750,17 +844,17 @@ impl Canvas {
                         &it.title,
                         rect(
                             x + px(6),
-                            y + px(l.gap / 2 + 5 + l.icon),
+                            y + px(gap / 2 + 5 + icon),
                             grid.cell - px(12),
                             px(l.font + 8),
                         ),
                         px(l.font),
                         true,
-                        fg,
+                        custom(f.style.text_color),
                     )?;
                 }
             }
-            if items.len() > grid.cols * grid.rows {
+            if !l.hide_scrollbars && items.len() > grid.cols * grid.rows {
                 let len = items.len().div_ceil(grid.cols);
                 let pos = start / grid.cols;
                 self.pill(
@@ -817,6 +911,19 @@ mod tests {
             assert_eq!(g.control(g.w - 3 * g.head, 1, true), None);
             assert_eq!(g.control(g.w - 1, g.head, false), None);
             assert_eq!(g.control(g.w, 1, false), None);
+        }
+    }
+    #[test]
+    fn frame_metrics_match_hits() {
+        let l = Layout::default();
+        let mut f = Frame::new("测试");
+        f.style.icon = Some(64);
+        f.style.spacing = Some(20);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let g = Grid::new(800, 600, scale, &l).for_frame(&f, &l);
+            assert_eq!(g.cols, (800 / g.px(104)) as usize);
+            assert_eq!(g.hit(g.cell + 1, g.head + g.row + 1, 0), Some(g.cols + 1));
+            assert_eq!(g.row, g.px(64 + 20 + l.font + 14));
         }
     }
     #[test]

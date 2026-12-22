@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "frame get ID",
     "frame verify",
     "frame auto-roll status ID",
+    "frame appearance get ID",
     "note read ID",
     "note alarm list",
     "note alarm status ID",
@@ -39,7 +40,8 @@ pub fn run(args: &[String]) -> Option<i32> {
                 "frame",
                 "show" | "hide" | "lock" | "unlock" | "roll" | "unroll",
                 _
-            ]
+            ] | ["frame", "auto-roll", "enable" | "disable" | "inherit", _]
+                | ["tab", "select", _, _]
         )
     {
         return None;
@@ -138,6 +140,10 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
             "frame unlock ID",
             "frame roll ID",
             "frame unroll ID",
+            "frame auto-roll enable ID",
+            "frame auto-roll disable ID",
+            "frame auto-roll inherit ID",
+            "tab select ID INDEX",
         ]
     } else {
         vec![]
@@ -158,12 +164,17 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
             json!(list)
         }
         ["frame", "get", id] => json!(frame(id)?),
+        ["frame", "appearance", "get", id] => {
+            let f = frame(id)?;
+            let (icon, spacing) = f.metrics(l);
+            json!({"style":f.style,"background":f.tint,"theme":f.theme.unwrap_or(l.theme)+1,"icon":icon,"spacing":spacing,"center_title":f.center_title,"show_count":!f.hide_count})
+        }
         ["frame", "verify"] => {
             json!({"unavailable":l.extra.iter().filter(|p|!p.exists()).collect::<Vec<_>>()})
         }
         ["frame", "auto-roll", "status", id] => {
             let f = frame(id)?;
-            json!({"enabled":l.auto_hide||f.theme.unwrap_or(l.theme)==4, "delay":s.roll_delay})
+            json!({"enabled":f.rolls(l),"override":f.auto_roll, "delay":s.roll_delay})
         }
         ["note", "read", id] => json!({"text":frame(id)?.note.as_ref().ok_or("无此便签")?}),
         ["note", "alarm", "list"] => {
@@ -179,7 +190,7 @@ fn query(cmd: &[&str], s: &Settings) -> Result<Value, &'static str> {
         ["note", "alarm", "status", id] => alarm(frame(id)?),
         ["tab", "list", id] => {
             let f = frame(id)?;
-            json!({"base":f.title, "tabs":f.tabs, "active":f.active})
+            json!({"base":f.title, "tabs":f.tabs, "labels":f.tab_labels, "active":f.active})
         }
         ["portal", "status", id] => {
             let f = frame(id)?;

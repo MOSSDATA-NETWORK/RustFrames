@@ -78,7 +78,7 @@ impl App {
         let l = &self.s.layout;
         let f = l.frames.get(idx);
         if let Some(i) = item.and_then(|i| self.items.get(i)) {
-            add(main, 1, &format!("打开  {}", i.title), false);
+            add(main, 1, &format!("{}  {}", tr("打开"), i.title), false);
             add(main, 2, "打开所在目录", false);
             let item_actions = sub(main, "项目操作");
             add(item_actions, 385, "复制项目", false);
@@ -119,7 +119,13 @@ impl App {
             add(
                 main,
                 326,
-                &format!("下一页  {}/{}     Ctrl + 滚轮", self.page + 1, self.pages),
+                &format!(
+                    "{}  {}/{}     Ctrl + {}",
+                    tr("下一页"),
+                    self.page + 1,
+                    self.pages,
+                    tr("滚轮")
+                ),
                 false,
             )
         }
@@ -144,7 +150,7 @@ impl App {
         add(main, 7, "刷新分类", false);
 
         if let Some(f) = f {
-            let local = sub(main, &format!("分区 · {}", f.label()));
+            let local = sub(main, &format!("{} · {}", tr("分区"), f.label()));
             add(local, 36, "重命名分区…    Ctrl + 单击标题", false);
             if let Some(p) = &f.portal {
                 let mapped = sub(main, "映射文件夹");
@@ -180,6 +186,15 @@ impl App {
             add(dock, 395, "标题居中", f.center_title);
             add(dock, 396, "显示项目数量", !f.hide_count);
             add(local, 8, "锁定位置", f.locked);
+            let roll = sub(local, "自动折叠");
+            for (i, label) in ["跟随全局", "开启", "关闭"].iter().enumerate() {
+                add(
+                    roll,
+                    400 + i,
+                    label,
+                    f.auto_roll == [None, Some(true), Some(false)][i],
+                );
+            }
             add(local, 9, "折叠", f.collapsed);
             add(local, 10, "隐藏此分区", false);
             add(local, 373, "临时查看后方桌面（10 秒）", false);
@@ -188,7 +203,35 @@ impl App {
                     add(main, 386, "粘贴项目为独立快捷方式", false)
                 }
                 add(local, 22, "新增或收纳标签…", false);
-                add(local, 11, "拆出当前标签", false);
+                if !f.tabs.is_empty() {
+                    let tabs = sub(local, "切换与排列标签");
+                    for (i, name) in std::iter::once(&f.title)
+                        .chain(f.tabs.iter())
+                        .take(1000)
+                        .enumerate()
+                    {
+                        add(
+                            tabs,
+                            6000 + i,
+                            if i == 0 {
+                                f.caption.as_deref().unwrap_or(name)
+                            } else {
+                                f.tab_name(name)
+                            },
+                            f.active == i,
+                        );
+                    }
+                    if f.active > 0 {
+                        if f.active > 1 {
+                            add(tabs, 440, "当前标签左移", false);
+                        }
+                        if f.active < f.tabs.len() {
+                            add(tabs, 441, "当前标签右移", false);
+                        }
+                        add(tabs, 442, "重命名标签…", false);
+                        add(tabs, 11, "拆出当前标签", false);
+                    }
+                }
             }
             if f.note.is_some() {
                 add(local, 24, "编辑便签", false);
@@ -200,12 +243,66 @@ impl App {
             if matches!(f.widget.as_deref(), Some("计算器" | "图片轮播")) {
                 add(local, 384, "配置组件…", false)
             }
+            if f.widget.as_deref() == Some("图片轮播") {
+                let pictures = sub(local, "轮播设置");
+                for (i, label) in ["完整显示", "居中裁剪", "拉伸填充"].iter().enumerate()
+                {
+                    add(pictures, 450 + i, label, f.slide_fit == i as u8);
+                }
+                add(
+                    pictures,
+                    453,
+                    "自动重新扫描目录",
+                    f.slide_rescan.unwrap_or(true),
+                );
+                add(pictures, 454, "切换间隔…", false);
+            }
+            let parent_menu = local;
+            let local = sub(parent_menu, "分区外观");
             add(local, 12, "跟随全局主题", f.theme.is_none());
             for (i, t) in THEMES.iter().enumerate() {
                 add(local, 110 + i, t, f.theme == Some(i))
             }
             add(local, 26, "自定义背景颜色…", false);
-            add(local, 13, "删除分区（保留文件）", false);
+            add(local, 410, "标题加粗", f.style.bold);
+            let sizes = sub(local, "标题字号");
+            for (i, v) in ["默认", "小", "中", "大"].iter().enumerate() {
+                add(
+                    sizes,
+                    411 + i,
+                    v,
+                    f.style.title_size == [None, Some(12), Some(15), Some(19)][i],
+                );
+            }
+            add(local, 430, "标题颜色…", false);
+            add(local, 431, "边框颜色…", false);
+            let borders = sub(local, "边框宽度");
+            for (i, v) in ["默认", "无", "1", "2", "3", "4", "5"].iter().enumerate() {
+                add(
+                    borders,
+                    415 + i,
+                    v,
+                    f.style.border == (i as u8).checked_sub(1),
+                );
+            }
+            if f.ordinary() || f.portal.is_some() {
+                add(local, 432, "图标文字颜色…", false);
+                let sizes = sub(local, "图标大小");
+                for (i, v) in ["跟随全局", "微小", "小", "中", "大", "超大"]
+                    .iter()
+                    .enumerate()
+                {
+                    add(
+                        sizes,
+                        422 + i,
+                        v,
+                        f.style.icon == [None, Some(20), Some(32), Some(40), Some(64), Some(96)][i],
+                    );
+                }
+                add(local, 433, "图标间距…", false);
+            }
+            add(local, 428, "恢复此分区默认外观", false);
+            add(parent_menu, 13, "删除分区（保留文件）", false);
         }
         let themes = sub(main, "外观与主题");
         for (i, t) in THEMES.iter().enumerate() {
@@ -321,7 +418,11 @@ impl App {
             add(
                 settings,
                 4000 + i,
-                &format!("恢复 {}", p.file_stem().unwrap().to_string_lossy()),
+                &format!(
+                    "{} {}",
+                    tr("恢复"),
+                    p.file_stem().unwrap().to_string_lossy()
+                ),
                 false,
             )
         }
@@ -332,7 +433,8 @@ impl App {
             main,
             323,
             &format!(
-                "显示 / 隐藏    {}",
+                "{}    {}",
+                tr("显示 / 隐藏"),
                 if self.s.hotkeys {
                     self.s.bindings[0].as_str()
                 } else {
@@ -562,7 +664,7 @@ impl App {
                 }
                 return;
             }
-            20..=38 => {
+            20..=38 | 430..=433 | 442 | 454 => {
                 self.edit(
                     id as _,
                     if id == 24 && !f.is_some_and(|a| a.note.is_some()) {
@@ -701,6 +803,47 @@ impl App {
                     f.pos = Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
                 }
             }
+            400..=402 => l.frames[idx].auto_roll = [None, Some(true), Some(false)][id - 400],
+            410 => l.frames[idx].style.bold ^= true,
+            411..=414 => {
+                l.frames[idx].style.title_size = [None, Some(12), Some(15), Some(19)][id - 411]
+            }
+            415..=421 => l.frames[idx].style.border = ((id - 415) as u8).checked_sub(1),
+            422..=427 => {
+                l.frames[idx].style.icon =
+                    [None, Some(20), Some(32), Some(40), Some(64), Some(96)][id - 422]
+            }
+            428 => {
+                let f = &mut l.frames[idx];
+                f.style = FrameStyle::default();
+                f.tint = None;
+                f.theme = None;
+                f.center_title = false;
+                f.hide_count = false;
+            }
+            6000..=6999 => {
+                let f = &mut l.frames[idx];
+                if id - 6000 <= f.tabs.len() {
+                    f.active = id - 6000;
+                }
+            }
+            440 | 441 => {
+                let f = &mut l.frames[idx];
+                let dst = if id == 440 {
+                    f.active.saturating_sub(1)
+                } else {
+                    f.active + 1
+                };
+                if f.active > 0 && dst > 0 && dst <= f.tabs.len() {
+                    f.tabs.swap(f.active - 1, dst - 1);
+                    f.active = dst;
+                }
+            }
+            450..=452 => l.frames[idx].slide_fit = (id - 450) as u8,
+            453 => {
+                let f = &mut l.frames[idx];
+                f.slide_rescan = Some(!f.slide_rescan.unwrap_or(true));
+            }
             395 => l.frames[idx].center_title ^= true,
             396 => l.frames[idx].hide_count ^= true,
             3..=5 | 1000..=1999 => {
@@ -718,6 +861,7 @@ impl App {
                     }
                     5 => {
                         l.extra.retain(|p| p != &it.path);
+                        l.aliases.remove(&it.path);
                         l.manual.remove(&it.path);
                     }
                     _ => {
@@ -740,8 +884,11 @@ impl App {
                 let fr = &mut l.frames[idx];
                 if fr.active > 0 {
                     let name = fr.tabs.remove(fr.active - 1);
+                    let caption = fr.tab_labels.remove(&name);
                     fr.active = 0;
-                    l.ensure(&name)
+                    let mut frame = Frame::new(&name);
+                    frame.caption = caption;
+                    l.frames.push(frame)
                 }
             }
             12 => l.frames[idx].theme = None,
@@ -829,6 +976,8 @@ impl App {
             t.push('+')
         }
         let mut f = Frame::new(&t);
+        f.details = self.s.portal_details;
+        f.portal_home = Some(path.clone());
         f.portal = Some(path);
         self.s.layout.frames.push(f);
     }
@@ -851,9 +1000,17 @@ impl App {
                 if f.and_then(|f| f.widget.as_deref()) == Some("计算器") {
                     "输入算式，支持加减乘除和括号"
                 } else {
-                    "输入本地图片目录，每 10 秒切换一张图片"
+                    "输入本地图片目录。可在轮播设置中调整间隔和显示方式。"
                 },
                 f.map(|f| f.widget_input.clone()).unwrap_or_default(),
+            ),
+            442 => (
+                "标签显示名称（保留规则的目标名称）",
+                f.map(|f| f.label().to_owned()).unwrap_or_default(),
+            ),
+            454 => (
+                "图片切换间隔（1–86400 秒）",
+                f.map(|f| f.interval().to_string()).unwrap_or_default(),
             ),
             19 => (
                 "搜索所有分区（留空清除）。确认后选择项目直接打开。",
@@ -890,6 +1047,28 @@ impl App {
                 f.and_then(|f| f.note.clone()).unwrap_or_default(),
             ),
             25 => ("输入要实时映射的文件夹绝对路径", String::new()),
+            430..=432 => (
+                [
+                    "标题颜色 #RRGGBB，留空跟随主题",
+                    "边框颜色 #RRGGBB，留空跟随主题",
+                    "图标文字颜色 #RRGGBB，留空跟随主题",
+                ][(kind - 430) as usize],
+                f.and_then(|x| {
+                    [
+                        x.style.title_color,
+                        x.style.border_color,
+                        x.style.text_color,
+                    ][(kind - 430) as usize]
+                })
+                .map(|c| format!("#{c:06X}"))
+                .unwrap_or_default(),
+            ),
+            433 => (
+                "图标间距 0–40，留空跟随全局",
+                f.and_then(|x| x.style.spacing)
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+            ),
             26 => (
                 "背景颜色，例如 #263951。留空恢复主题颜色。",
                 f.and_then(|f| f.tint)
@@ -1158,7 +1337,9 @@ impl App {
             DestroyWindow(e.hw);
             return;
         }
-        if matches!(e.kind, 22 | 26 | 29 | 36 | 40) || e.kind == 24 && j != usize::MAX {
+        if matches!(e.kind, 22 | 26 | 29 | 36 | 40 | 430..=433 | 442 | 454)
+            || e.kind == 24 && j != usize::MAX
+        {
             if j >= self.s.layout.frames.len() {
                 DestroyWindow(e.hw);
                 return;
@@ -1236,7 +1417,7 @@ impl App {
     }
     fn apply_edit(&mut self, kind: u32, j: usize, s: &str) -> Result<(), String> {
         let l = &mut self.s.layout;
-        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37 | 32 | 40) {
+        if s.is_empty() && !matches!(kind, 21 | 24 | 26 | 37 | 32 | 40 | 430..=433) {
             return Err("请输入内容".into());
         }
         match kind {
@@ -1301,6 +1482,14 @@ impl App {
                 self.s.auto_move = false;
                 self.s.rules = s.into()
             }
+            442 => {
+                let f = &mut l.frames[j];
+                if f.active == 0 {
+                    return Err("请先选择标签".into());
+                }
+                let group = f.group().to_owned();
+                f.tab_labels.insert(group, s.into());
+            }
             22 => {
                 if l.frames[j].title == s
                     || l.frames.iter().any(|f| {
@@ -1309,6 +1498,14 @@ impl App {
                     })
                 {
                     return Err("名称已占用。只支持收纳无标签的普通分区。".into());
+                }
+                if let Some(caption) = l
+                    .frames
+                    .iter()
+                    .find(|f| f.title == s)
+                    .and_then(|f| f.caption.clone())
+                {
+                    l.frames[j].tab_labels.insert(s.into(), caption);
                 }
                 l.frames[j].tabs.push(s.into());
                 l.frames[j].active = l.frames[j].tabs.len();
@@ -1330,14 +1527,42 @@ impl App {
                 }
                 self.portal(p)
             }
-            26 => {
-                l.frames[j].tint = if s.is_empty() {
+            454 => {
+                l.frames.get_mut(j).ok_or("分区不存在")?.slide_interval = Some(
+                    s.parse::<u64>()
+                        .ok()
+                        .filter(|v| (1..=86400).contains(v))
+                        .ok_or("间隔应在 1 到 86400 秒之间")?,
+                );
+            }
+            433 => {
+                l.frames.get_mut(j).ok_or("分区不存在")?.style.spacing = if s.is_empty() {
                     None
                 } else {
                     Some(
-                        u32::from_str_radix(s.trim_start_matches('#'), 16)
-                            .map_err(|_| "颜色格式无效")?,
+                        s.parse::<i32>()
+                            .ok()
+                            .filter(|v| (0..=40).contains(v))
+                            .ok_or("间距须在 0–40 之间")?,
                     )
+                }
+            }
+            26 | 430..=432 => {
+                let f = l.frames.get_mut(j).ok_or("分区不存在")?;
+                let c = if s.is_empty() {
+                    None
+                } else {
+                    let rgb = s.strip_prefix('#').unwrap_or(s);
+                    if rgb.len() != 6 || !rgb.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("请输入六位十六进制颜色".into());
+                    }
+                    Some(u32::from_str_radix(rgb, 16).map_err(|_| "颜色格式无效")?)
+                };
+                match kind {
+                    430 => f.style.title_color = c,
+                    431 => f.style.border_color = c,
+                    432 => f.style.text_color = c,
+                    _ => f.tint = c,
                 }
             }
             27 => {

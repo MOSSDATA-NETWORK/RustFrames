@@ -19,8 +19,63 @@ pub unsafe fn register(hwnd: HWND, path: &Path) -> Result<()> {
 pub unsafe fn revoke(hwnd: HWND) {
     let _ = RevokeDragDrop(Window(hwnd));
 }
-pub unsafe fn export(hwnd: HWND, path: &Path) -> Result<()> {
-    let data: IDataObject = shell_item(path)?.BindToHandler(None, &BHID_DataObject)?;
+#[derive(Default)]
+pub struct Selection {
+    pub rows: std::collections::BTreeSet<usize>,
+    anchor: Option<usize>,
+}
+impl Selection {
+    pub fn click(&mut self, hit: Option<usize>, ctrl: bool, shift: bool) {
+        let Some(row) = hit else {
+            *self = Self::default();
+            return;
+        };
+        if shift {
+            let from = *self.anchor.get_or_insert(row);
+            if !ctrl {
+                self.rows.clear();
+            }
+            self.rows.extend(from.min(row)..=from.max(row));
+        } else {
+            self.anchor = Some(row);
+            if ctrl {
+                if !self.rows.insert(row) {
+                    self.rows.remove(&row);
+                }
+            } else if !self.rows.contains(&row) {
+                self.rows.clear();
+                self.rows.insert(row);
+            }
+        }
+    }
+}
+struct IdList(*mut Common::ITEMIDLIST);
+impl Drop for IdList {
+    fn drop(&mut self) {
+        unsafe {
+            CoTaskMemFree(Some(self.0.cast()));
+        }
+    }
+}
+unsafe fn transfer(paths: &[std::path::PathBuf]) -> Result<IDataObject> {
+    if paths.is_empty() {
+        return Err(windows::core::Error::from(
+            windows::Win32::Foundation::E_INVALIDARG,
+        ));
+    }
+    if let [path] = paths {
+        return shell_item(path)?.BindToHandler(None, &BHID_DataObject);
+    }
+    let ids = paths
+        .iter()
+        .map(|p| SHGetIDListFromObject(&shell_item(p)?).map(IdList))
+        .collect::<Result<Vec<_>>>()?;
+    let ptrs = ids.iter().map(|v| v.0.cast_const()).collect::<Vec<_>>();
+    let array = SHCreateShellItemArrayFromIDLists(&ptrs)?;
+    array.BindToHandler(None, &BHID_DataObject)
+}
+pub unsafe fn export(hwnd: HWND, paths: &[std::path::PathBuf]) -> Result<()> {
+    let data = transfer(paths)?;
     SHDoDragDrop(Window(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK)?;
     Ok(())
 }
@@ -137,9 +192,7 @@ pub unsafe fn verify(hwnd: HWND) -> bool {
     if ok {
         revoke(hwnd)
     }
-    ok && shell_item(&exe)
-        .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
-        .is_ok()
+    ok && transfer(&[exe]).is_ok()
 }
 pub unsafe fn copy_reference(
     source: &Path,
@@ -201,6 +254,19 @@ fn independent_links() {
         let a = copy_reference(&src, &root).unwrap();
         let b = copy_reference(&a, &root).unwrap();
         assert_ne!(a, b);
+        let data = transfer(&[a.clone(), b.clone()]).unwrap();
+        let format = FORMATETC {
+            cfFormat: 15,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        let mut medium = data.GetData(&format).unwrap();
+        let count = DragQueryFileW(HDROP(medium.u.hGlobal.0), u32::MAX, None);
+        ReleaseStgMedium(&mut medium);
+        assert_eq!(count, 2);
+        drop(data);
         assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
         assert!(src.exists());
         std::fs::remove_file(a).unwrap();
@@ -209,4 +275,18 @@ fn independent_links() {
         std::fs::remove_dir(root).unwrap();
         OleUninitialize()
     }
+}
+#[test]
+fn click_and_range_selection() {
+    let mut selection = Selection::default();
+    selection.click(Some(3), false, false);
+    selection.click(Some(5), true, false);
+    selection.click(Some(7), true, true);
+    assert_eq!(selection.rows, [3, 5, 6, 7].into());
+    selection.click(Some(6), true, false);
+    assert_eq!(selection.rows, [3, 5, 7].into());
+    selection.click(Some(4), false, true);
+    assert_eq!(selection.rows, [4, 5, 6].into());
+    selection.click(None, false, false);
+    assert!(selection.rows.is_empty());
 }

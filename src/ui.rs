@@ -186,7 +186,7 @@ pub fn groups(page: usize) -> &'static [(i32, i32)] {
         1 => &[(0, 2), (3, 6), (7, 8)],
         2 => &[(0, 4), (5, 6), (7, 8)],
         3 => &[(0, 0), (1, 5), (6, 7)],
-        4 => &[(0, 1)],
+        4 => &[(0, 1), (6, 8)],
         5 if cfg!(feature = "pro") => &[(2, 4), (5, 6), (7, 8)],
         5 => &[(2, 4)],
         6 => &[(0, 0)],
@@ -280,7 +280,7 @@ unsafe fn background(h: HWND, dc: HDC, kind: usize, s: f32) {
             let id = GetDlgCtrlID(child);
             if (kind == EDITOR && id == 3)
                 || (kind == RULES && matches!(id, 50 | 52 | 54))
-                || (kind == OPTIONS && matches!(id, 212 | 220..=222))
+                || (kind == OPTIONS && matches!(id, 212 | 220..=222 | 230..=232))
             {
                 let mut r = rect_of(child);
                 MapWindowPoints(null_mut(), h, (&mut r as *mut RECT).cast(), 2);

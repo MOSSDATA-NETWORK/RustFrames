@@ -210,8 +210,12 @@ impl App {
         if self.smoke || self.editor.is_some() || self.options.is_some() {
             return false;
         }
-        if (7..=12).contains(&w) {
+        if (7..=15).contains(&w) || (1000..=1999).contains(&w) {
             if l < 0 || self.s.layout.frames.get(l as usize).is_none() {
+                return false;
+            }
+            let f = &self.s.layout.frames[l as usize];
+            if w >= 1000 && (!f.ordinary() || w - 1000 > f.tabs.len()) {
                 return false;
             }
             self.checkpoint();
@@ -219,7 +223,9 @@ impl App {
             match w {
                 7 | 8 => f.hidden = w == 8,
                 9 | 10 => f.locked = w == 9,
-                _ => f.collapsed = w == 11,
+                11 | 12 => f.collapsed = w == 11,
+                13..=15 => f.auto_roll = [Some(true), Some(false), None][w - 13],
+                _ => f.active = w - 1000,
             }
             self.changed();
             return true;
@@ -257,6 +263,27 @@ pub unsafe fn command(h: HWND, args: &[String]) -> Result<i32, String> {
     }
     let arg = args.get(2).map(|s| s.as_str()).unwrap_or_default();
     let (w, l) = match args[1].as_str() {
+        "frame" if args.len() == 5 && arg == "auto-roll" => {
+            let w = match args[3].as_str() {
+                "enable" => 13,
+                "disable" => 14,
+                "inherit" => 15,
+                _ => return Ok(3),
+            };
+            let Ok(i @ 1..) = args[4].parse::<isize>() else {
+                return Ok(3);
+            };
+            (w, i - 1)
+        }
+        "tab" if args.len() == 5 && arg == "select" => {
+            let Ok(i @ 1..) = args[3].parse::<isize>() else {
+                return Ok(3);
+            };
+            let Ok(index @ 0..=999) = args[4].parse::<usize>() else {
+                return Ok(3);
+            };
+            (1000 + index, i - 1)
+        }
         "frame" if args.len() == 4 => {
             let Some(n) = ["show", "hide", "lock", "unlock", "roll", "unroll"]
                 .iter()

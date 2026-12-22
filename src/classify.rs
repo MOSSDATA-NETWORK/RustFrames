@@ -470,6 +470,8 @@ fn scan_paths(s: &Settings, cache: &mut Cache, dirs: Vec<PathBuf>) -> Vec<Item> 
             i.bytes = m.len();
             i.modified = stamp;
             i.reason = "映射".into()
+        } else if let Some(label) = s.layout.aliases.get(&p) {
+            i.title.clone_from(label);
         }
         items.push(i);
         None
